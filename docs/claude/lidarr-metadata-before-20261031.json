@@ -1,0 +1,131 @@
+[
+    {
+        "enable": true,
+        "name": "Kodi (XBMC) / Emby",
+        "fields": [
+            {
+                "order": 0,
+                "name": "artistMetadata",
+                "label": "Artist Metadata",
+                "helpText": "artist.nfo",
+                "value": true,
+                "type": "checkbox",
+                "advanced": false,
+                "section": "metadata",
+                "privacy": "normal",
+                "isFloat": false
+            },
+            {
+                "order": 1,
+                "name": "albumMetadata",
+                "label": "Album Metadata",
+                "helpText": "album.nfo",
+                "value": true,
+                "type": "checkbox",
+                "advanced": false,
+                "section": "metadata",
+                "privacy": "normal",
+                "isFloat": false
+            },
+            {
+                "order": 2,
+                "name": "artistImages",
+                "label": "Artist Images",
+                "value": true,
+                "type": "checkbox",
+                "advanced": false,
+                "section": "image",
+                "privacy": "normal",
+                "isFloat": false
+            },
+            {
+                "order": 3,
+                "name": "albumImages",
+                "label": "Album Images",
+                "value": true,
+                "type": "checkbox",
+                "advanced": false,
+                "section": "image",
+                "privacy": "normal",
+                "isFloat": false
+            }
+        ],
+        "implementationName": "Kodi (XBMC) / Emby",
+        "implementation": "XbmcMetadata",
+        "configContract": "XbmcMetadataSettings",
+        "infoLink": "https://wiki.servarr.com/lidarr/supported#xbmcmetadata",
+        "tags": [],
+        "id": 1
+    },
+    {
+        "enable": true,
+        "name": "Roksbox",
+        "fields": [
+            {
+                "order": 0,
+                "name": "trackMetadata",
+                "label": "Track Metadata",
+                "helpText": "Album\\filename.xml",
+                "value": true,
+                "type": "checkbox",
+                "advanced": false,
+                "section": "metadata",
+                "privacy": "normal",
+                "isFloat": false
+            },
+            {
+                "order": 1,
+                "name": "artistImages",
+                "label": "Artist Images",
+                "helpText": "Artist Title.jpg",
+                "value": true,
+                "type": "checkbox",
+                "advanced": false,
+                "section": "image",
+                "privacy": "normal",
+                "isFloat": false
+            },
+            {
+                "order": 2,
+                "name": "albumImages",
+                "label": "Album Images",
+                "helpText": "Album Title.jpg",
+                "value": true,
+                "type": "checkbox",
+                "advanced": false,
+                "section": "image",
+                "privacy": "normal",
+                "isFloat": false
+            }
+        ],
+        "implementationName": "Roksbox",
+        "implementation": "RoksboxMetadata",
+        "configContract": "RoksboxMetadataSettings",
+        "infoLink": "https://wiki.servarr.com/lidarr/supported#roksboxmetadata",
+        "tags": [],
+        "id": 3
+    },
+    {
+        "enable": true,
+        "name": "WDTV",
+        "fields": [
+            {
+                "order": 0,
+                "name": "trackMetadata",
+                "label": "Track Metadata",
+                "value": true,
+                "type": "checkbox",
+                "advanced": false,
+                "section": "metadata",
+                "privacy": "normal",
+                "isFloat": false
+            }
+        ],
+        "implementationName": "WDTV",
+        "implementation": "WdtvMetadata",
+        "configContract": "WdtvMetadataSettings",
+        "infoLink": "https://wiki.servarr.com/lidarr/supported#wdtvmetadata",
+        "tags": [],
+        "id": 2
+    }
+]
