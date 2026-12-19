@@ -2,6 +2,11 @@
 
 Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest first, unchanged. Commit ids are DANIEL's or the scratch clone's as each entry says.
 
+## 2026-12-19 16:00 Plex stand-ins: like flow proven end to end, test flag, cap reset
+- Tracy Chapman 13:24-13:51 (found the missing ratingKey at like; fixed 13:48) and Bon Iver i,i 15:35-15:56 (fix proven: key stored at like, request in Eric's playlist, Lidarr grab, 13/13 imported, placeholder and stand-ins removed, 2 stand-in ratings carried to the real tracks without backfill, test ratings cleared).
+- discover.py 4b2d9028: `build NAME --test` tags test placeholders; their like skips the daily cap. daily.json today 3 -> 1 (backup daily.json.bak-tests). Agent's own stuck Pistol Annies MP3 grab removed from Lidarr's queue (removeFromClient, no blocklist); FLAC grab untouched.
+- Spec check: imported albums leave "🔎 Discover" by design.
+
 ## 2026-12-19 11:12 Request-gated discovery live
 - Agent plexamp-request (Opus 5.5 medium) built and tested the prototype (placeholder in Audiobooks seen by Plex in 16 s,
   Eric's like/dislike read by the dry run, playlist and retitle tested). Session review: per-placeholder try/except,

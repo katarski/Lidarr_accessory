@@ -30,7 +30,7 @@ Agent notes: `docs/claude/agents/plexamp-taste.md`.
   (fastest per track, album versions via YouTube Music "Topic" uploads), each file checked (duration, title/artist,
   fingerprint) before it shows; Soulseek (slskd) per track when YouTube has no match or the check fails. Every part of
   the Plex feature gets a real test on Dan's Plex (placeholder, stand-in playback, like -> Lidarr -> import -> removed,
-  dislike -> blocklist). State 12:12: agent plexamp-standin started (notes `docs/claude/agents/plexamp-standin.md`).
+  dislike -> blocklist). State 12:12: agent plexamp-standin started (notes `docs/claude/agents/plexamp-standin.md`). State 16:00: stand-ins (YouTube primary, Soulseek fallback) live; like -> Lidarr -> import -> placeholder removed -> stand-in ratings carried PROVEN end to end twice (Tracy Chapman 13:24-13:51, grab->import 2 min 10 s; Bon Iver i,i 15:35-15:56 after the ratingKey-at-like fix of 13:48, no backfill); dislike -> blocklist tested 12:42 and 13:05. Test placeholders are built with `run.sh build 'NAME' --test` (not counted in the daily cap); today's count reset 3 -> 1 after the two tests. Imported albums do not join "🔎 Discover" (spec: it follows placeholders); liked real tracks show in "❤️ Liked Songs". Pistol Annies waits on its slow FLAC torrent (the agent's extra MP3 grab removed 15:58). Tracy Chapman and Bon Iver stay in the library from the tests. Verifier next.
 
 ## Now
 - Containers on Park (read 2026-12-19 10:43): plex (linuxserver), cmdarr (ghcr.io/devianteng/cmdarr:develop), music-assistant,
