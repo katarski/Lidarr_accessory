@@ -125,6 +125,25 @@ Session decision: YouTube primary, Soulseek fallback per track.
   tracks): admin iMi 1070320 = 8, Eric We 1070321 = 6; playlist 18 items, no Bon Iver item, Pistol Annies block in
   order. 15:56:03 both test ratings cleared, read back none (e: PASS). Park /tmp helpers removed. No bug found,
   nothing deployed. Step done at 15:56 (inside the 60-min box).
+- 15:56 NEXT STEP (session, 30 min box): (1) daily cap: the two test requests must not eat Eric's real likes; lower
+  today's count by 2 and add a test-safe build path; (2) undo my stuck Pistol Annies MP3 grab (queue remove,
+  removeFromClient=true, blocklist=false; session decision, FLAC left alone); (3) read the spec: should the real album
+  join the liker's playlist after import?
+- 15:57:08 under flock 9: `state/daily.json.bak-tests` written, {"2026-12-19": 3} -> 1, read back 1; log.txt 15:57:13
+  "daily: 2026-12-19 count 3 -> 1 (the Tracy Chapman and Bon Iver test requests do not count; ...)".
+- 15:57:50 discover.py test flag deployed (md5 4b2d9028a1b7212ce43a7dbe1fe5543e, repo == $D, backup
+  `discover.py.bak-20261219-1558`): `run.sh build 'NAME' --test` tags the placeholder `"test": true`; its like
+  skips the daily cap check and the daily increment, log line ends "(test placeholder, not counted)". Argv flag, not
+  env TEST=1, because run.sh passes no TEST env (that would have meant a second file). Unit test t2.py ALL PASS.
+- 15:58:15 Lidarr queue item 1920184959 "Pistol Annies - Hell On Heels 2011 Country 320kbps CBR MP3 [VX] [P2PDL]"
+  (hash 929EA493..., my 14:02 grab) removed by `tests/lidqdel.py` (DELETE /queue/id removeFromClient=true
+  blocklist=false) -> 200, gone; artist 898 queue = only the FLAC 09F94A07... (untouched). Park /tmp copy removed.
+- 15:59 spec read (HANDOFF-plexamp.md "Eric's plain playlist 🔎 Discover follows the placeholders ... removed when
+  the album has files"; Dan's 12:12 order "placeholder, stand-in playback, like -> Lidarr -> import -> removed";
+  agents/plexamp-request.md step 4; discover.py sync_playlist docstring "playlist = the visible placeholders"). The
+  playlist carries pending requests only (placeholder, then Downloading + stand-ins); nothing says the real album
+  joins it. Bon Iver's empty share of 1069793 after import is the spec, not a bug. Liked real tracks show in Eric's
+  smart playlist 1069718 "❤️ Liked Songs" (userRating >= 4), which a carried stand-in rating reaches. No change.
 
 ## Findings
 - YouTube from Park: every yt-dlp client fails over IPv6 with "Sign in to confirm you're not a bot"; over IPv4 (the
@@ -186,7 +205,10 @@ Session decision: YouTube primary, Soulseek fallback per track.
   dislike on a requested placeholder's own track/album drops it + blocklists the artist (Lidarr untouched). Undo:
   `cp discover.py.bak-20261219-1305 discover.py` (drops 3), `.bak-20261219-1250` (drops 2+3), `.bak-20261219-1239`
   (drops all). (4) 13:48 ratingKey fix (md5 351f059f79753957c28fb03316b0df26; repo copy identical). Undo of 4 only:
-  `cp discover.py.bak-20261219-1348 discover.py`.
+  `cp discover.py.bak-20261219-1348 discover.py`. (5) 15:57 test flag `build NAME --test` (md5 4b2d9028...). Undo of 5
+  only: `cp discover.py.bak-20261219-1558 discover.py`.
+- `state/daily.json`: 2026-12-19 count 3 -> 1 at 15:57 (test requests not counted). Undo:
+  `cp state/daily.json.bak-tests state/daily.json`.
 - User Script `/boot/config/plugins/user.scripts/scripts/Plexamp request watcher/script` (repo `userscript.sh`):
   starts `standin.sh` detached before the watch. Undo: `cp script.bak-20261219-1239 script`.
 - Helpers on Park: `$D/gsnap.sh` (config hashes), `$D/ctest.sh` (case c stream test), `$D/arate.sh` (admin rating
@@ -198,12 +220,13 @@ Session decision: YouTube primary, Soulseek fallback per track.
   the interactive search API (13:39) and imported (13:41; real Plex album 1070156). Undo (if Dan wants it gone):
   Lidarr DELETE /artist/899 (with or without files) - not done, the album is a normal library album now.
 - Lidarr queue: 14:02:38 extra grab for Pistol Annies album 48145, 1337x MP3-320 75 MB (hash
-  929EA4936B10441E49FFE611B4B00626DF8E9DB6), stuck without metadata. Undo: remove that item from Lidarr's queue
-  (Activity, remove from client) - not done by me (no deletes in Lidarr). The FLAC grab is Lidarr's own.
+  929EA4936B10441E49FFE611B4B00626DF8E9DB6), stuck without metadata. UNDONE 15:58:15 by session decision (queue
+  item 1920184959 removed, removeFromClient=true, blocklist=false). The FLAC grab is Lidarr's own, untouched.
 - Repo `tools/plexamp-request/tests/lidrel.py`: `V=1` prints hash, leechers, rejections (14:01).
 - Lidarr data: artist 900 Bon Iver added by the test like (15:40), album 48162 i,i grabbed by Lidarr itself and
   imported (Plex album 1070318). Third request today (daily cap 3 reached for 2026-12-19). Undo if wanted: Lidarr
-  DELETE /artist/900 - not done. Repo `tests/lidhas.py` (artist-in-Lidarr check, new).
+  DELETE /artist/900 - not done. Repo `tests/lidhas.py` (artist-in-Lidarr check, new), `tests/lidqdel.py` (remove
+  one queue item by download hash, removeFromClient=true, blocklist=false; new).
 - Plex: test ratings admin 8 / Eric 6 carried onto 1070158 / 1070157 and cleared again at 13:51 (nothing left).
   standin.json a738bdf1 got the two ratings by a one-off backfill (backup `state/standin.json.bak-backfill`; the
   entry is closed, nothing to undo). `state/g-after3.txt` (hashes).
@@ -223,6 +246,7 @@ Session decision: YouTube primary, Soulseek fallback per track.
 | d rating on stand-in carried to real track | PASS after fix | 13:50:10 "carried 2 stand-in ratings"; real 1070158 admin 8, 1070157 Eric 6; cleared 13:51. Ratings were collected by a one-off backfill because of the ratingKey bug (fixed 13:48) |
 | d playlist after import | PASS | 13:51 playlist 18 items, no Tracy item, Pistol Annies Downloading + 10 stand-ins in album order. Tracy was never in it (same bug) |
 | d ratingKey-at-like fix end to end (Bon Iver) | PASS | 15:35:12 like; 15:40:38 request with ratingKey 1070300 stored; 15:41:02 request in playlist; 15:50 ratings collected by the pass itself (no backfill); 15:50:21 removed after import; 15:55:06 carried 2 ratings (admin iMi 8, Eric We 6 on real 1070320/1070321), cleared 15:56; stand-ins 404 |
+| test flag: test like not counted | PASS (unit) | t2.py: cap reached (daily 3) -> test placeholder requested, daily stays 3, normal one "daily cap 3 reached; waits"; cap free -> both requested, daily 1; log "(test placeholder, not counted)"; build tag + argv filter present |
 | e dislike -> drop + blocklist | PASS | 12:45 removed, blocklist ["Lee Ann Womack"] (reset to [] after), playlist -1, Plex item 404 at 12:5x; requested-state dislike predicate tested read-only 13:05 |
 | f survives Park restart (config) | PASS (config only, no restart) | */5 cron in customSchedule.cron + schedule.json; slskd RestartPolicy unless-stopped, line 19 in unraid-autostart, my-slskd.xml; images :1 :2 on disk; slskd config 600 on the array |
 | g nothing else changed | PASS | gsnap 25 hashes (Lidarr config endpoints, Plex prefs/sections/sharing, cue config/env/template, lidarr config.xml) before 12:22 == after 12:5x == after 13:17; 13:57: 24/25 same, `/rootfolder` moved with its freeSpace (the import), settings fields normal |
@@ -230,9 +254,11 @@ Session decision: YouTube primary, Soulseek fallback per track.
 ## Next
 - The ratingKey fix is proven end to end (Bon Iver, 15:35-15:56). Not seen: a full stand-in list in the playlist for
   a request liked before any sync (the import came first); the code path is the Pistol Annies one.
-- Pistol Annies: two torrents in Lidarr's queue, both nearly dead (FLAC 09F94A07..., 5 MB in 3.5 h; MP3-320 929EA493...,
-  my 14:02 grab, no metadata). Once either imports, the same chain runs for it (below). The session decides whether
-  the stuck MP3 grab gets removed from Lidarr's queue (a delete I was not allowed to make).
+- Future test requests: build the placeholder with `run.sh build 'NAME' --test` (same env as the User Script) so the
+  like does not count toward CAP_DAILY.
+- Playlist after import: by spec it drops the request; liked real tracks live in ❤️ Liked Songs (1069718).
+- Pistol Annies: only the FLAC 09F94A07... left in Lidarr's queue (nearly dead; my MP3 grab removed 15:58). Once it
+  imports, the same chain runs (below).
 - Import check for Pistol Annies: when Lidarr album 48145 (Hell on Heels, artist 898) has trackFileCount > 0, the next
   watch logs "remove: Pistol Annies (album imported)", `discover/Pistol Annies/` is gone, the stand-in pass logs
   "leftover folder removed"/closes the entry and carries the Lemon Drop rating (admin 10) onto the real track

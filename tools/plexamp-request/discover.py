@@ -24,6 +24,7 @@ ROOT_HOST, ROOT_PLEX = E("PH_ROOT_HOST", ""), E("PH_ROOT_PLEX", "")
 STATE = E("STATE", "/state")
 CAP_VISIBLE, CAP_DAILY = int(E("CAP_VISIBLE", "8")), int(E("CAP_DAILY", "3"))
 STALE_DAYS = int(E("STALE_DAYS", "14"))
+TEST = "--test" in sys.argv  # build NAME --test: a test placeholder; its like does not count toward CAP_DAILY
 LIDARR_ROOT, QP, MP = E("LIDARR_ROOT", "/music/Music"), int(E("LIDARR_QP", "1")), int(E("LIDARR_MP", "3"))
 UA = "plexamp-request/0.1"
 
@@ -217,6 +218,8 @@ def build(artist, seeds=None):
     os.remove(wav)
     info.update({"dir": adir, "file": os.path.basename(mp3), "seeds": seeds or [], "state": "visible",
                  "created": time.time()})
+    if TEST:
+        info["test"] = True
     with open(os.path.join(adir, "request.json"), "w") as f:
         json.dump(info, f, indent=1, ensure_ascii=False)
     ph = jload("placeholders.json", {})
@@ -412,18 +415,19 @@ def watch():
             liked = any(r is not None and r >= 8 for r in rs)
             disliked = any(r is not None and r <= 2 for r in rs)
             if liked:
-                if daily.get(day, 0) >= CAP_DAILY:
+                if not p.get("test") and daily.get(day, 0) >= CAP_DAILY:
                     log(f"watch: {p['artist']} liked, daily cap {CAP_DAILY} reached; waits for tomorrow")
                     continue
                 if not apply:
                     log(f"watch: {p['artist']} liked -> would request {p['album']} (dry run)")
                     continue
                 msg = request_album(p)
-                daily[day] = daily.get(day, 0) + 1
+                if not p.get("test"):
+                    daily[day] = daily.get(day, 0) + 1
                 p["state"], p["requested"], p["ratingKey"] = "requested", time.time(), str(t["ratingKey"])
                 jsave("placeholders.json", ph); jsave("daily.json", daily)  # saved before anything else can fail: no second add
                 retitle(t["ratingKey"], f"Downloading {p['album']}...")
-                log(f"watch: {p['artist']} liked -> {msg}")
+                log(f"watch: {p['artist']} liked -> {msg}" + (" (test placeholder, not counted)" if p.get("test") else ""))
             elif disliked:
                 if not apply:
                     log(f"watch: {p['artist']} disliked -> would drop + blocklist (dry run)")
@@ -480,7 +484,7 @@ if __name__ == "__main__":
     elif mode == "pick":
         print(json.dumps(pick_album(sys.argv[2]), indent=1))
     elif mode == "build":
-        build(sys.argv[2], sys.argv[3:] or None)
+        build(sys.argv[2], [a for a in sys.argv[3:] if a != "--test"] or None)
     elif mode == "scan":
         scan()
     elif mode == "retitle":
