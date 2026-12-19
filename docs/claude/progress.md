@@ -2,6 +2,10 @@
 
 Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest first, unchanged. Commit ids are DANIEL's or the scratch clone's as each entry says.
 
+## 2026-12-19 10:55 Plexamp: order for request-triggered discovery
+
+Dan wants discovery of similar artists enabled only behind a trigger seen and pulled in Plex/Plexamp, so nothing downloads unrequested. Agent plexamp-request started (Opus 5.5 medium).
+
 ## 2026-12-19 10:49 Plexamp: plexamp-taste done, liked-songs playlists for Eric
 
 The listener is Eric. Ratings help a little (they bias Radio and smart shuffle, not sonic recommendations; Mixes and Guest DJ ignore them); track-level 'vibe' is already Plex's sonic analysis (Sonically Similar, Track Radio, Sonic Adventure). Built two self-updating smart playlists in Eric's account (1069718 ❤️ Liked Songs, 1069719 ❤️ Liked, not lately; undo = DELETE as Eric). cmdarr Daylist staged: its API needs Dan's sign-in. Four cmdarr jobs fail nightly for missing keys or a missing /music mount.

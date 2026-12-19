@@ -14,6 +14,12 @@ Agent notes: `docs/claude/agents/plexamp-taste.md`.
   streming tool and the ohter containers are supporting it. this has nothing to do wiht hackintosh." State 2026-12-19 10:49: answered and
   built (agent plexamp-taste done, notes `docs/claude/agents/plexamp-taste.md`); reported in chat. Open only: the cmdarr
   Daylist (needs Dan's cmdarr sign-in; the API takes a session or an API key whose hash only is stored).
+- **2026-12-19 10:55 (Dan): discovery with a request trigger in Plexamp.** On "Aurral or cmdarr's Last.fm discovery pick
+  similar artists ... Suggestions show up only after the download": "can we anebale thsi, but I wish there was a
+  triggeer adn reflection on plex/plexamp to trigger the download, otheriwse there will be who knows how many things
+  that are downloaded without being requested". Goal: suggested artists not in the library are visible in
+  Plexamp first; a download starts only when the listener asks for it there. State: agent plexamp-request (Opus 5.5
+  medium) designs and builds it; nothing downloads on its own.
 
 ## Now
 - Containers on Park (read 2026-12-19 10:43): plex (linuxserver), cmdarr (ghcr.io/devianteng/cmdarr:develop), music-assistant,
