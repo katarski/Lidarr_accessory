@@ -2,6 +2,10 @@
 
 Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest first, unchanged. Commit ids are DANIEL's or the scratch clone's as each entry says.
 
+## 2026-12-19 10:43 Plexamp: new topic, agent plexamp-taste started
+
+Dan passed on a listener's comments (playlists, a Spotify-like 'liked songs', track-level taste instead of artist-level, whether Plexamp ratings help) and asked for a separate Opus agent. Topic handoff `docs/claude/HANDOFF-plexamp.md`; agent notes `docs/claude/agents/plexamp-taste.md`.
+
 ## 2026-11-04 14:54 Sonarr and Radarr checked for Lidarr's queue error; DANIEL's CSM answered
 
 - Dan: "heck sonarr and radarr for the same queue error". Neither has "Sequence contains more than one matching
