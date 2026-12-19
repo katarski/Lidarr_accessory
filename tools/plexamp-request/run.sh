@@ -13,13 +13,14 @@ IMG=python:3.12-alpine; NEED=""; APP=discover.py; EXTRA=()
 if docker image inspect plexamp-request:2 >/dev/null 2>&1; then IMG=plexamp-request:2
 elif docker image inspect plexamp-request:1 >/dev/null 2>&1; then IMG=plexamp-request:1
 else case "$1" in build|watch) NEED="apk add -q --no-cache espeak-ng ffmpeg >/dev/null &&";; esac; fi
-case "$1" in standin|test|tracklist)
+case "$1" in standin|test|tracklist|ytdlp)
   [ "$IMG" = plexamp-request:2 ] || { echo "standin needs image plexamp-request:2"; exit 1; }
   APP=standin.py
   SLSKD_KEY=$(cat "$D/slskd/apikey" 2>/dev/null)
   ACOUSTID_KEY=$(docker inspect cue_pipeline --format '{{range .Config.Env}}{{println .}}{{end}}' | sed -n 's/^ACOUSTID_KEY=//p')
-  export SLSKD_KEY ACOUSTID_KEY STANDIN_BUDGET STANDIN_DAILY FORCE_YT_BAD SLSK_WAIT
-  EXTRA=(-e SLSKD_KEY -e ACOUSTID_KEY -e STANDIN_BUDGET -e STANDIN_DAILY -e FORCE_YT_BAD -e SLSK_WAIT -e SLSKD_URL=http://127.0.0.1:5030
+  export SLSKD_KEY ACOUSTID_KEY STANDIN_BUDGET STANDIN_DAILY FORCE_YT_BAD SLSK_WAIT STANDIN_PAR
+  mkdir -p "$D/ytdlp"
+  EXTRA=(-e SLSKD_KEY -e ACOUSTID_KEY -e STANDIN_BUDGET -e STANDIN_DAILY -e FORCE_YT_BAD -e SLSK_WAIT -e STANDIN_PAR -e YTDLP_DIR=/ytdlp -e PYTHONPATH=/ytdlp/lib -v "$D/ytdlp:/ytdlp" -e SLSKD_URL=http://127.0.0.1:5030
          -e SLSKD_DL=/slskd/downloads -v "$D/slskd/downloads:/slskd/downloads" -v "$D/discover.py:/app/discover.py:ro");;
 esac
 mkdir -p "$D/state"; case "$1" in build|watch|standin) mkdir -p "$PH_HOST_DIR";; esac; [ -d "$PH_HOST_DIR" ] || PH_HOST_DIR="$D/state/empty"; mkdir -p "$PH_HOST_DIR"

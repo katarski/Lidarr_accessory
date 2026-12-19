@@ -15,7 +15,7 @@ here), STANDIN_BUDGET (s, 600), STANDIN_DAILY (tracks a day, 80).
 """
 import sys
 sys.path.insert(0, "/app")
-import datetime, glob, json, os, re, shutil, subprocess, time, urllib.parse, urllib.request, uuid  # noqa: E402
+import concurrent.futures, datetime, glob, json, threading, os, re, shutil, subprocess, time, urllib.parse, urllib.request, uuid  # noqa: E402
 import discover as dv  # noqa: E402
 
 E = os.environ.get
@@ -182,7 +182,79 @@ def yt_candidates(artist, album, t):
     return ok[:2]
 
 
+YTDLP_DIR = E("YTDLP_DIR", "/ytdlp")  # host dir mounted by run.sh; PYTHONPATH=$YTDLP_DIR/lib puts its yt_dlp before the image's
+_ULOCK = threading.Lock()
+_UPD = {"checked": False, "upgraded": False}
+EXTRACTOR_ERR = re.compile(r"unable to extract|extractor|sign in|nsig|player response|HTTP Error 403|HTTP Error 400|unable to download", re.I)
+
+
+def ytdlp_version():
+    p = subprocess.run(["yt-dlp", "--version"], capture_output=True, text=True)
+    return p.stdout.strip()
+
+
+def vtuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", v)[:4])
+
+
+def ytdlp_update(force=False):
+    with _ULOCK:  # parallel song threads wait here while one of them checks/upgrades
+        return _ytdlp_update(force)
+
+
+def _ytdlp_update(force=False):
+    """Trigger-based yt-dlp upgrade, called when a download run is about to start (once per run) and after an extractor
+    error (once, forced): compare the installed version with GitHub's latest release (one API call) and pip-install into
+    YTDLP_DIR/lib (persists across container recreation); the previous lib is kept in YTDLP_DIR/prev. Returns True if upgraded."""
+    if _UPD["upgraded"] or (_UPD["checked"] and not force):
+        return False
+    _UPD["checked"] = True
+    try:
+        cur = ytdlp_version()
+        latest = dv.http("GET", "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest", timeout=15)["tag_name"]
+    except Exception as e:
+        log(f"yt-dlp: version check failed: {e}")
+        return False
+    if not force and vtuple(latest) <= vtuple(cur):
+        log(f"yt-dlp: {cur} is current (latest {latest})")
+        return False
+    lib, new, prev = (os.path.join(YTDLP_DIR, x) for x in ("lib", "lib.new", "prev"))
+    shutil.rmtree(new, ignore_errors=True)
+    p = subprocess.run(["pip", "install", "--no-cache-dir", "--quiet", "--target", new, "-U", "yt-dlp[default]"],
+                       capture_output=True, text=True, timeout=600)
+    if p.returncode != 0:
+        log(f"yt-dlp: upgrade failed: {(p.stderr.strip().splitlines() or ['pip error'])[-1][:200]}")
+        shutil.rmtree(new, ignore_errors=True)
+        return False
+    shutil.rmtree(prev, ignore_errors=True)
+    if os.path.isdir(lib):
+        os.replace(lib, prev)
+    os.replace(new, lib)
+    now = ytdlp_version()
+    with open(os.path.join(YTDLP_DIR, "updates.log"), "a") as f:
+        f.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S} {cur} -> {now} (latest release {latest}{', forced after an error' if force else ''})\n")
+    log(f"yt-dlp: upgraded {cur} -> {now} (previous kept in {prev})")
+    if vtuple(now) < vtuple(cur):  # never go backwards
+        shutil.rmtree(lib, ignore_errors=True)
+        os.replace(prev, lib)
+        log("yt-dlp: new version older than the installed one, rolled back")
+        return False
+    _UPD["upgraded"] = True
+    return True
+
+
 def yt_fetch(vid, outdir):
+    ytdlp_update()
+    try:
+        return _yt_fetch(vid, outdir)
+    except RuntimeError as e:
+        if EXTRACTOR_ERR.search(str(e)) and ytdlp_update(force=True):
+            log(f"yt-dlp: extractor error ({str(e)[:80]}), upgraded, retrying once")
+            return _yt_fetch(vid, outdir)
+        raise
+
+
+def _yt_fetch(vid, outdir):
     os.makedirs(outdir, exist_ok=True)
     for f in glob.glob(os.path.join(outdir, vid + ".*")):
         os.remove(f)
@@ -589,21 +661,34 @@ def select_preview(st, p):
             t["state"] = "skipped"
 
 
+PAR = int(E("STANDIN_PAR", "3"))  # songs of one album fetched at the same time (small, Park stays quiet)
+_LOCK = threading.Lock()
+
+
 def run_album(all_st, st, target_dir, test, daily, save):
     final = ("ok", "failed", "cancelled", "skipped")
+
+    def locked_save():
+        with _LOCK:
+            save()
+
+    def one(t):
+        if left() < 60 or daily[0] >= DAILY:
+            return False
+        before = (t["state"], json.dumps((t.get("slsk") or {}).get("cur"), sort_keys=True))
+        try:
+            do_track(st, t, target_dir, test, daily)
+        except Exception as e:
+            log(f"{st['artist']} / {t['title']}: failed this pass: {e}")
+        locked_save()
+        return (t["state"], json.dumps((t.get("slsk") or {}).get("cur"), sort_keys=True)) != before
+
     while left() > 60 and daily[0] < DAILY:
         open_ = [t for t in st["tracks"] if t["state"] not in final]
         if not open_ or (not test and not album_dir_ok(st["artistMbid"])[0]):
             break
-        progressed = False
-        for t in open_:
-            if left() < 60 or daily[0] >= DAILY:
-                break
-            before = (t["state"], json.dumps((t.get("slsk") or {}).get("cur"), sort_keys=True))
-            do_track(st, t, target_dir, test, daily)
-            save()
-            if (t["state"], json.dumps((t.get("slsk") or {}).get("cur"), sort_keys=True)) != before:
-                progressed = True
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, PAR)) as ex:
+            progressed = any(ex.map(one, open_))
         if not progressed:
             time.sleep(10)  # only Soulseek downloads in flight
 
@@ -768,5 +853,8 @@ if __name__ == "__main__":
         pass_apply()
     elif mode == "test":
         pass_test(sys.argv[2])
+    elif mode == "ytdlp":
+        print("installed", ytdlp_version())
+        print("upgraded" if ytdlp_update(force="--force" in sys.argv) else "not upgraded", ytdlp_version())
     elif mode == "tracklist":
         print(json.dumps(tracklist(sys.argv[2]), indent=1))
