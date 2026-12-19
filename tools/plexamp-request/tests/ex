@@ -1,0 +1,6 @@
+#!/bin/bash
+# ex METHOD PATH [curl args]: Plex request as Eric (shared_servers accessToken, resolved in-command, never printed)
+T=$(grep -o "PlexOnlineToken=\"[^\"]*\"" "/mnt/cache/appdata/plex/Library/Application Support/Plex Media Server/Preferences.xml" | cut -d\" -f2)
+E=$(curl -s -H "X-Plex-Token: $T" "https://plex.tv/api/servers/d04a0e63012183114bf601942b418b415b7f6258/shared_servers" | grep 'userID="557026927"' | grep -o 'accessToken="[^"]*"' | cut -d\" -f2)
+m="$1"; p="$2"; shift 2
+curl -s -X "$m" -H "X-Plex-Token: $E" -H "Accept: application/json" "$@" "http://192.168.4.6:32400$p"

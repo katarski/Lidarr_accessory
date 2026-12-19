@@ -260,6 +260,31 @@ def rating(keys, tok):
     return best
 
 
+def in_library_check():
+    """F2: a function telling whether a visible placeholder's artist/album is now in Lidarr or in Plex (outside the
+    placeholders' own "Request - " albums), e.g. added by hand after the placeholder was built. One Lidarr + one Plex
+    read per tick."""
+    lid = lidarr("/artist")
+    mbids = {a.get("foreignArtistId") for a in lid}
+    names = {norm(a["artistName"]) for a in lid}
+    pa = {}
+    for m in plex(f"/library/sections/{MUSIC}/all", type=8)["MediaContainer"].get("Metadata", []):
+        pa.setdefault(norm(m["title"]), []).append(m["ratingKey"])
+
+    def check(p):
+        if p.get("artistMbid") in mbids:
+            return "artist in Lidarr"
+        if norm(p["artist"]) in names:
+            return "artist name in Lidarr"
+        for rk in pa.get(norm(p["artist"]), []):
+            albums = plex(f"/library/metadata/{rk}/children")["MediaContainer"].get("Metadata", [])
+            real = [a["title"] for a in albums if not a.get("title", "").startswith("Request - ")]
+            if real:
+                return f"in Plex ({real[0]})"
+        return None
+    return check
+
+
 def retitle(rk, title):
     plex(f"/library/sections/{PHSEC}/all", method="PUT", type=10, id=rk, **{"title.value": title, "title.locked": 1})
 
@@ -399,12 +424,24 @@ def watch():
     ph, block = jload("placeholders.json", {}), jload("blocklist.json", [])
     day = datetime.date.today().isoformat()
     daily = jload("daily.json", {})
+    act = {}  # F5: actions of this tick, one summary line in log.txt at the end
+
+    def did(k):
+        act[k] = act.get(k, 0) + 1
+    libcheck = None
+    if any(p["state"] == "visible" for p in ph.values()):
+        try:
+            libcheck = in_library_check()
+        except Exception as e:
+            log(f"watch: library check skipped this pass: {e}")
+            did("failed")
     for mbid, p in list(ph.items()):
       try:
         if p["state"] == "requested" and time.time() - p.get("requested", time.time()) > STALE_DAYS * 86400 and not album_imported(p):
             if apply:
                 p["state"] = "stale"
                 remove(p, f"not imported after {STALE_DAYS} days; Lidarr keeps the album monitored")
+                did("stale")
             continue
         if p["state"] == "visible":
             t = find_item(p)
@@ -426,8 +463,13 @@ def watch():
                     daily[day] = daily.get(day, 0) + 1
                 p["state"], p["requested"], p["ratingKey"] = "requested", time.time(), str(t["ratingKey"])
                 jsave("placeholders.json", ph); jsave("daily.json", daily)  # saved before anything else can fail: no second add
-                retitle(t["ratingKey"], f"Downloading {p['album']}...")
+                did("requested")
                 log(f"watch: {p['artist']} liked -> {msg}" + (" (test placeholder, not counted)" if p.get("test") else ""))
+                try:
+                    retitle(t["ratingKey"], f"Downloading {p['album']}...")
+                    p["retitled"] = True
+                except Exception as e:  # F4: retried on the next passes (below)
+                    log(f"watch: {p['artist']} retitle failed, retried next pass: {e}")
             elif disliked:
                 if not apply:
                     log(f"watch: {p['artist']} disliked -> would drop + blocklist (dry run)")
@@ -435,12 +477,23 @@ def watch():
                 block.append(p["artist"])
                 p["state"] = "dropped"
                 remove(p, "disliked")
+                did("disliked")
+            elif libcheck and (why := libcheck(p)):
+                # F2: added to Lidarr/Plex by hand meanwhile: same cleanup as a dislike (folder, Plex item, playlist
+                # entry), no blocklist (suggest() skips library artists anyway), no request
+                if not apply:
+                    log(f"watch: {p['artist']} {why} -> would drop the placeholder (dry run)")
+                    continue
+                p["state"], p["dropped_why"] = "dropped", why
+                remove(p, f"{why}; placeholder no longer needed")
+                did("in library")
         elif p["state"] == "requested" and apply and p.get("ratingKey") and placeholder_disliked(p):
             # a dislike on the "Downloading" track or its album after the like: stand-ins and placeholder go, the
             # artist is blocklisted; Lidarr is left as it is (no deletes from here)
             block.append(p["artist"])
             p["state"] = "dropped"
             remove(p, "disliked after the request; Lidarr keeps the album monitored")
+            did("disliked")
             continue
         elif p["state"] == "requested" and apply and not p.get("monitored_ok"):
             msg = ensure_monitored(p)
@@ -449,21 +502,42 @@ def watch():
                 jsave("placeholders.json", ph)
             if msg:
                 log(f"watch: {p['artist']} request check: {msg}")
+        if p["state"] == "requested" and apply and p.get("ratingKey") and not p.get("retitled"):
+            # F4: the "Downloading" retitle after the like failed (or predates this flag): retry while the title still
+            # reads "Like to get"; one read per requested placeholder until it is confirmed
+            try:
+                title = plex(f"/library/metadata/{p['ratingKey']}")["MediaContainer"]["Metadata"][0].get("title", "")
+                if title.startswith("Like to get"):
+                    retitle(p["ratingKey"], f"Downloading {p['album']}...")
+                    log(f"watch: {p['artist']} retitle retried -> Downloading {p['album']}...")
+                    did("retitled")
+                p["retitled"] = True
+            except Exception as e:
+                log(f"watch: {p['artist']} retitle retry failed: {e}")
+                did("failed")
         if p["state"] == "requested" and album_imported(p):
             if not apply:
                 log(f"watch: {p['artist']} imported -> would remove placeholder (dry run)")
                 continue
             p["state"] = "done"
             remove(p, "album imported")
+            did("imported")
       except Exception as e:
         log(f"watch: {p.get('artist')} failed this pass: {e}")
+        did("failed")
     jsave("placeholders.json", ph)
     jsave("blocklist.json", block)
     jsave("daily.json", daily)
     visible = sum(1 for p in ph.values() if p["state"] in ("visible", "requested"))
     if apply and visible < CAP_VISIBLE:
         built = 0
-        for s in suggest(CAP_VISIBLE - visible + 3, quiet=True):
+        try:
+            sugg = suggest(CAP_VISIBLE - visible + 3, quiet=True)
+        except Exception as e:  # F3: a Lidarr/Plex outage here costs the refill, not the playlist sync
+            log(f"watch: suggestions failed this pass: {e}")
+            did("failed")
+            sugg = []
+        for s in sugg:
             if visible + built >= CAP_VISIBLE:
                 break
             try:
@@ -471,10 +545,26 @@ def watch():
                     built += 1
             except Exception as e:
                 log(f"build: {s['artist']} failed: {e}")
+                did("failed")
         if built:
-            scan()
+            act["built"] = built
+            try:
+                scan()
+            except Exception as e:
+                log(f"scan: failed this pass: {e}")
+                did("failed")
             time.sleep(30)
-    sync_playlist()
+    try:
+        sync_playlist()
+    except Exception as e:
+        log(f"playlist: sync failed this pass: {e}")
+        did("failed")
+    now = jload("placeholders.json", ph)  # includes this tick's builds
+    shown = sum(1 for p in now.values() if p["state"] in ("visible", "requested"))
+    req = sum(1 for p in now.values() if p["state"] == "requested")
+    acts = ", ".join(f"{k} {v}" for k, v in act.items()) or "none"
+    log(f"tick: {shown} shown ({req} requested), {daily.get(day, 0)}/{CAP_DAILY} requests today, actions: {acts}"
+        + ("" if apply else " (dry run)"))
 
 
 if __name__ == "__main__":

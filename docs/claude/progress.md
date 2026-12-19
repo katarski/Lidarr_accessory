@@ -2,6 +2,15 @@
 
 Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest first, unchanged. Commit ids are DANIEL's or the scratch clone's as each entry says.
 
+## 2026-12-19 16:22 Plex request verifier: pass with 5 findings, all fixed and live
+- verify-plexreq (16:0x): pass with findings (repo = Park, ticks clean, state/playlist consistent, 34 YouTube stand-ins all
+  checked, side effects none). F1 test rating 10 left on Lemon Drop (1069991); F2 hand-added artists never cleaned; F3
+  suggest() outage ends the tick; F4 failed retitle never retried; F5 no tick log line, helpers not in repo.
+- plexamp-standin fixed all five: F1 rating cleared + standin.json entry removed 16:09 (backup
+  standin.json.bak-20261219-1609-f1); discover.py 5d3a85fe live 16:12:12 (backup discover.py.bak-20261219-1612) with F2
+  drop of placeholders whose artist/album is now in Lidarr/Plex, F3/F4 try blocks + retitle retry, F5 one "tick:" line per
+  run; tests/unit_watch.py 19/19; two live ticks 16:15/16:20 clean ("tick: 8 shown (1 requested), 1/3 requests today").
+
 ## 2026-12-19 16:00 Plex stand-ins: like flow proven end to end, test flag, cap reset
 - Tracy Chapman 13:24-13:51 (found the missing ratingKey at like; fixed 13:48) and Bon Iver i,i 15:35-15:56 (fix proven: key stored at like, request in Eric's playlist, Lidarr grab, 13/13 imported, placeholder and stand-ins removed, 2 stand-in ratings carried to the real tracks without backfill, test ratings cleared).
 - discover.py 4b2d9028: `build NAME --test` tags test placeholders; their like skips the daily cap. daily.json today 3 -> 1 (backup daily.json.bak-tests). Agent's own stuck Pistol Annies MP3 grab removed from Lidarr's queue (removeFromClient, no blocklist); FLAC grab untouched.

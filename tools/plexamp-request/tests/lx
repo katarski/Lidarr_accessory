@@ -1,0 +1,7 @@
+#!/bin/bash
+# lx PATH: GET Lidarr API; key read in-command, never printed
+K=$(grep -o "<ApiKey>[^<]*" /mnt/cache/appdata/lidarr/config.xml | cut -d'>' -f2)
+P=$(grep -o "<Port>[^<]*" /mnt/cache/appdata/lidarr/config.xml | cut -d'>' -f2)
+IP=$(docker inspect lidarr --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' | awk '{print $1}')
+[ -z "$IP" ] && IP=127.0.0.1
+curl -s -m 20 -H "X-Api-Key: $K" "http://$IP:$P/api/v1$1"

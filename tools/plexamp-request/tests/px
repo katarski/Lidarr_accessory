@@ -1,0 +1,5 @@
+#!/bin/bash
+# px PATH [curl args]: GET Plex as admin; token read in-command, never printed
+T=$(grep -o "PlexOnlineToken=\"[^\"]*\"" "/mnt/cache/appdata/plex/Library/Application Support/Plex Media Server/Preferences.xml" | cut -d\" -f2)
+p="$1"; shift
+curl -s -H "X-Plex-Token: $T" -H "Accept: application/json" "$@" "http://192.168.4.6:32400$p"

@@ -144,6 +144,24 @@ Session decision: YouTube primary, Soulseek fallback per track.
   playlist carries pending requests only (placeholder, then Downloading + stand-ins); nothing says the real album
   joins it. Bon Iver's empty share of 1069793 after import is the spec, not a bug. Liked real tracks show in Eric's
   smart playlist 1069718 "❤️ Liked Songs" (userRating >= 4), which a carried stand-in rating reaches. No change.
+- 16:08 RESUME (session): fix the 5 findings of the Plex verifier (`docs/claude/agents/verify-plexreq.md`, read whole).
+  Allowed: edits in tools/plexamp-request, deploy with dated .bak, one Plex write (F1).
+- 16:09:24-16:09:26 F1 under the stand-in lock (flock 8): backup `state/standin.json.bak-20261219-1609-f1`; admin
+  rating on 1069991 (Lemon Drop) set -1; read back: no userRating for admin, none for Eric; "Lemon Drop" removed from
+  the open Pistol Annies entry de4ec012 (ratings now {}); file format kept (indent 1, `_daily` intact).
+- 16:10-16:11 discover.py F2/F3/F4/F5 written; unit test `scratchpad/ut/t3.py` (fake Plex/Lidarr) 19/19 PASS; earlier
+  t.py/t2.py still pass; py_compile ok.
+- 16:11:59 dry run of the new file against a COPY of live state (run.sh copy, discover mounted ro): rc 0, one line
+  "tick: 8 shown (1 requested), 1/3 requests today, actions: none (dry run)", state json byte-identical; none of the 7
+  visible placeholders is in Lidarr/Plex (F2 drops nothing today).
+- 16:12:12 deployed under flock 9: discover.py md5 5d3a85fe2d73b535c9b33b80cf9657e5 (repo == Park), backup
+  `discover.py.bak-20261219-1612` (= 4b2d9028); restore points `standin.py.bak-20261219-1612`,
+  `standin.sh.bak-20261219-1612` (unchanged copies); py_compile of the deployed file ok. Repo `tests/ex`, `tests/lx`,
+  `tests/px` = Park's `$D/ex|lx|px` (md5 equal; tokens read in-command from Preferences.xml / Lidarr config.xml).
+- 16:15:36 and 16:20:26 live ticks: "tick: 8 shown (1 requested), 1/3 requests today, actions: none" each; cron.log
+  0 traceback/error, standin.log 0 traceback; Pistol Annies got `"retitled": true` without a retitle (its title already
+  reads "Downloading", F4 read once); playlist 1069793 still 18 items, no playlist change; standin.json Pistol Annies
+  ratings still {} (F1 holds). Repo `tests/unit_watch.py` = the t3 unit test (no network), ALL PASS. Step done 16:20.
 
 ## Findings
 - YouTube from Park: every yt-dlp client fails over IPv6 with "Sign in to confirm you're not a bot"; over IPv4 (the
@@ -206,7 +224,16 @@ Session decision: YouTube primary, Soulseek fallback per track.
   `cp discover.py.bak-20261219-1305 discover.py` (drops 3), `.bak-20261219-1250` (drops 2+3), `.bak-20261219-1239`
   (drops all). (4) 13:48 ratingKey fix (md5 351f059f79753957c28fb03316b0df26; repo copy identical). Undo of 4 only:
   `cp discover.py.bak-20261219-1348 discover.py`. (5) 15:57 test flag `build NAME --test` (md5 4b2d9028...). Undo of 5
-  only: `cp discover.py.bak-20261219-1558 discover.py`.
+  only: `cp discover.py.bak-20261219-1558 discover.py`. (6) 16:12 verifier fixes F2-F5 (md5 5d3a85fe...): F2 visible
+  placeholder whose artist is in Lidarr (MBID or name) or has a non-"Request - " album in Plex -> state dropped,
+  `dropped_why`, remove() (folder + scan; playlist entry goes at the sync), no blocklist, no request (a like still wins
+  and requests); F3 suggest(), scan() and sync_playlist() each in try/except with one log line; F4 like-time retitle in
+  its own try, `retitled` flag, retried each tick while state requested and the title reads "Like to get" (one title
+  read per requested placeholder until confirmed); F5 one "tick: N shown (R requested), D/3 requests today, actions:
+  ..." line per watch run in log.txt. Undo of 6 only: `cp discover.py.bak-20261219-1612 discover.py`.
+- `state/standin.json`: 16:09 "Lemon Drop" (admin 10, test) removed from Pistol Annies' ratings (F1). Undo:
+  `cp state/standin.json.bak-20261219-1609-f1 state/standin.json` (and admin rating 10 on 1069991 via arate.sh).
+- Plex: 16:09 admin rating on stand-in 1069991 cleared (-1) (F1).
 - `state/daily.json`: 2026-12-19 count 3 -> 1 at 15:57 (test requests not counted). Undo:
   `cp state/daily.json.bak-tests state/daily.json`.
 - User Script `/boot/config/plugins/user.scripts/scripts/Plexamp request watcher/script` (repo `userscript.sh`):
@@ -247,6 +274,11 @@ Session decision: YouTube primary, Soulseek fallback per track.
 | d playlist after import | PASS | 13:51 playlist 18 items, no Tracy item, Pistol Annies Downloading + 10 stand-ins in album order. Tracy was never in it (same bug) |
 | d ratingKey-at-like fix end to end (Bon Iver) | PASS | 15:35:12 like; 15:40:38 request with ratingKey 1070300 stored; 15:41:02 request in playlist; 15:50 ratings collected by the pass itself (no backfill); 15:50:21 removed after import; 15:55:06 carried 2 ratings (admin iMi 8, Eric We 6 on real 1070320/1070321), cleared 15:56; stand-ins 404 |
 | test flag: test like not counted | PASS (unit) | t2.py: cap reached (daily 3) -> test placeholder requested, daily stays 3, normal one "daily cap 3 reached; waits"; cap free -> both requested, daily 1; log "(test placeholder, not counted)"; build tag + argv filter present |
+| F1 test rating cleared | PASS | 16:09 1069991 admin + Eric no userRating; standin.json Pistol Annies ratings {} |
+| F2 in-library placeholder dropped | PASS (unit + dry run) | t3: Lidarr-MBID and Plex-real-album artists dropped (folder gone, scan, dropped_why), placeholder-only Plex artist and unknown kept, like wins (request), no blocklist; Lidarr down -> one log line, nothing dropped; dry run "would drop"; live dry run drops none |
+| F3 suggest outage | PASS (unit) | t3: suggest raises -> "suggestions failed this pass", sync_playlist still runs, tick line written |
+| F4 retitle retry | PASS (unit) | t3: "Like to get" title retitled + flag; "Downloading" title untouched + flag; no more reads after; like with 2 failing retitles -> requested, counted, logged, retried next tick |
+| F5 tick line | PASS (unit + dry run) | t3 + Park dry run "tick: 8 shown (1 requested), 1/3 requests today, actions: none (dry run)" |
 | e dislike -> drop + blocklist | PASS | 12:45 removed, blocklist ["Lee Ann Womack"] (reset to [] after), playlist -1, Plex item 404 at 12:5x; requested-state dislike predicate tested read-only 13:05 |
 | f survives Park restart (config) | PASS (config only, no restart) | */5 cron in customSchedule.cron + schedule.json; slskd RestartPolicy unless-stopped, line 19 in unraid-autostart, my-slskd.xml; images :1 :2 on disk; slskd config 600 on the array |
 | g nothing else changed | PASS | gsnap 25 hashes (Lidarr config endpoints, Plex prefs/sections/sharing, cue config/env/template, lidarr config.xml) before 12:22 == after 12:5x == after 13:17; 13:57: 24/25 same, `/rootfolder` moved with its freeSpace (the import), settings fields normal |
@@ -254,6 +286,8 @@ Session decision: YouTube primary, Soulseek fallback per track.
 ## Next
 - The ratingKey fix is proven end to end (Bon Iver, 15:35-15:56). Not seen: a full stand-in list in the playlist for
   a request liked before any sync (the import came first); the code path is the Pistol Annies one.
+- Verifier findings F1-F5 fixed and deployed 16:12; watch a real like/dislike when one comes for the new paths
+  (retitle flag, tick line actions). Run `python3 tools/plexamp-request/tests/unit_watch.py` after any discover.py edit.
 - Future test requests: build the placeholder with `run.sh build 'NAME' --test` (same env as the User Script) so the
   like does not count toward CAP_DAILY.
 - Playlist after import: by spec it drops the request; liked real tracks live in ❤️ Liked Songs (1069718).
