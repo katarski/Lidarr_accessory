@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>slskd</Name>
+  <Repository>slskd/slskd:latest</Repository>
+  <Registry>https://hub.docker.com/r/slskd/slskd</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/slskd/slskd</Support>
+  <Project>https://github.com/slskd/slskd</Project>
+  <Overview>Soulseek client used only by the Plexamp request watcher (Lidarr_accessory docs/claude/HANDOFF-plexamp.md) as the fallback source of full-song stand-ins until Lidarr imports a requested album. No shared folders. Web UI/API bound to 127.0.0.1:5030 only. Config + downloads in /mnt/user/System Backups/Mac/plexamp-request/slskd (slskd.yml chmod 600, its own throwaway Soulseek account).</Overview>
+  <Category>Downloaders:</Category>
+  <WebUI/>
+  <TemplateURL/>
+  <Icon>https://raw.githubusercontent.com/slskd/slskd/master/docs/slskd.png</Icon>
+  <ExtraParams>--user 99:100 -p 127.0.0.1:5030:5030 --cpus=0.5 --cpu-shares=2 --memory=512m --restart unless-stopped</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled>1797681600</DateInstalled>
+  <DonateText/>
+  <DonateLink/>
+  <Requires/>
+  <Config Name="App dir" Target="/app" Default="" Mode="rw" Description="slskd.yml, downloads, incomplete" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/System Backups/Mac/plexamp-request/slskd</Config>
+  <Config Name="DOTNET_GCHeapHardLimit" Target="DOTNET_GCHeapHardLimit" Default="" Mode="" Description="320 MB heap cap under the 512 MB container limit" Type="Variable" Display="advanced" Required="false" Mask="false">0x14000000</Config>
+  <TailscaleStateDir/>
+</Container>

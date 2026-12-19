@@ -261,20 +261,51 @@ def retitle(rk, title):
     plex(f"/library/sections/{PHSEC}/all", method="PUT", type=10, id=rk, **{"title.value": title, "title.locked": 1})
 
 
+def placeholder_disliked(p):
+    """A requested placeholder's own track or album rated <= 2 by any listener (stand-in tracks do not count)."""
+    k = str(p["ratingKey"])
+    try:
+        keys = [k, plex(f"/library/metadata/{k}")["MediaContainer"]["Metadata"][0]["parentRatingKey"]]
+    except Exception:
+        return False
+    return any(r is not None and r <= 2 for r in (rating(keys, tok) for tok in USERS + [ADMIN]))
+
+
 def request_album(p):
     existing = [a for a in lidarr("/artist") if a.get("foreignArtistId") == p["artistMbid"]]
     if existing:
-        alb = [x for x in lidarr(f"/album?artistId={existing[0]['id']}") if x.get("foreignAlbumId") == p["albumMbid"]]
-        if not alb:
+        msg = ensure_monitored(p, search=True)
+        if msg.startswith("wait"):
             raise RuntimeError("album not in Lidarr's list for the existing artist")
-        lidarr("/album/monitor", "PUT", {"albumIds": [alb[0]["id"]], "monitored": True})
-        lidarr("/command", "POST", {"name": "AlbumSearch", "albumIds": [alb[0]["id"]]})
-        return f"existing artist {existing[0]['id']}, album {alb[0]['id']} monitored + searched"
+        p["monitored_ok"] = True
+        return "existing " + msg
     body = {"artistName": p["artist"], "foreignArtistId": p["artistMbid"], "qualityProfileId": QP, "metadataProfileId": MP,
             "rootFolderPath": LIDARR_ROOT, "monitored": True, "monitorNewItems": "none", "tags": [],
             "addOptions": {"monitor": "none", "albumsToMonitor": [p["albumMbid"]], "searchForMissingAlbums": True}}
     r = lidarr("/artist", "POST", body)
-    return f"artist added id {r.get('id')} with only {p['album']} monitored, search started"
+    return f"artist added id {r.get('id')}; the next pass monitors {p['album']} and searches it"
+
+
+def ensure_monitored(p, search=False):
+    """Lidarr's add (monitor none + albumsToMonitor) left artist and album unmonitored (artist 898, 2026-12-19), so
+    nothing was searched: monitor the artist (monitorNewItems stays none) and the requested album, then search once."""
+    for a in lidarr("/artist"):
+        if a.get("foreignArtistId") != p["artistMbid"]:
+            continue
+        alb = next((x for x in lidarr(f"/album?artistId={a['id']}") if x.get("foreignAlbumId") == p["albumMbid"]), None)
+        if not alb:
+            return "wait: album not listed yet"
+        if a.get("monitored") and alb.get("monitored") and not search:
+            return None
+        if not a.get("monitored"):
+            full = lidarr(f"/artist/{a['id']}")
+            full["monitored"] = True
+            lidarr(f"/artist/{a['id']}", "PUT", full)
+        if not alb.get("monitored"):
+            lidarr("/album/monitor", "PUT", {"albumIds": [alb["id"]], "monitored": True})
+        lidarr("/command", "POST", {"name": "AlbumSearch", "albumIds": [alb["id"]]})
+        return f"artist {a['id']} + album {alb['id']} monitored, album search started"
+    return "wait: artist not in Lidarr yet"
 
 
 def album_imported(p):
@@ -309,11 +340,21 @@ def sync_playlist():
     want = []
     for p in ph.values():
         if p["state"] in ("visible", "requested"):
-            t = find_item(p) if p["state"] == "visible" else None
+            t = find_item(p) if p["state"] == "visible" or not p.get("ratingKey") else None
             k = (t or {}).get("ratingKey") or p.get("ratingKey")
             if k:
                 p["ratingKey"] = k
-                want.append(str(k))
+                kids = []
+                if p["state"] == "requested":  # the "Downloading" track first, then its stand-ins in album order
+                    try:
+                        par = plex(f"/library/metadata/{k}")["MediaContainer"]["Metadata"][0]["parentRatingKey"]
+                        kids = plex(f"/library/metadata/{par}/children")["MediaContainer"].get("Metadata", [])
+                        kids = [str(c["ratingKey"]) for c in sorted(kids, key=lambda c: (c.get("parentIndex", 1), c.get("index", 0)))]
+                    except Exception:
+                        kids = []
+                for x in [str(k)] + [c for c in kids if c != str(k)]:
+                    if x not in want:
+                        want.append(x)
     jsave("placeholders.json", ph)
     if PHSEC != MUSIC:
         liked = plex(f"/library/sections/{MUSIC}/all", tok, type=10, sort="lastRatedAt:desc",
@@ -338,6 +379,16 @@ def sync_playlist():
         plex(f"/playlists/{pl['ratingKey']}/items", tok, "PUT", uri=uri(add))
     if add or set(have) - set(want):
         log(f"playlist: {PL_TITLE} +{len(add)} -{len(set(have) - set(want))}")
+    items = plex(f"/playlists/{pl['ratingKey']}/items", tok)["MediaContainer"].get("Metadata", []) if (add or set(have) - set(want)) else items
+    order = [str(i["ratingKey"]) for i in items]
+    if order != [k for k in want if k in order]:
+        iid = {str(i["ratingKey"]): i["playlistItemID"] for i in items}
+        prev = None
+        for k in want:
+            if k in iid:
+                plex(f"/playlists/{pl['ratingKey']}/items/{iid[k]}/move", tok, "PUT", **({"after": prev} if prev else {}))
+                prev = iid[k]
+        log(f"playlist: {PL_TITLE} reordered")
 
 
 def watch():
@@ -369,7 +420,7 @@ def watch():
                     continue
                 msg = request_album(p)
                 daily[day] = daily.get(day, 0) + 1
-                p["state"], p["requested"] = "requested", time.time()
+                p["state"], p["requested"], p["ratingKey"] = "requested", time.time(), str(t["ratingKey"])
                 jsave("placeholders.json", ph); jsave("daily.json", daily)  # saved before anything else can fail: no second add
                 retitle(t["ratingKey"], f"Downloading {p['album']}...")
                 log(f"watch: {p['artist']} liked -> {msg}")
@@ -380,7 +431,21 @@ def watch():
                 block.append(p["artist"])
                 p["state"] = "dropped"
                 remove(p, "disliked")
-        elif p["state"] == "requested" and album_imported(p):
+        elif p["state"] == "requested" and apply and p.get("ratingKey") and placeholder_disliked(p):
+            # a dislike on the "Downloading" track or its album after the like: stand-ins and placeholder go, the
+            # artist is blocklisted; Lidarr is left as it is (no deletes from here)
+            block.append(p["artist"])
+            p["state"] = "dropped"
+            remove(p, "disliked after the request; Lidarr keeps the album monitored")
+            continue
+        elif p["state"] == "requested" and apply and not p.get("monitored_ok"):
+            msg = ensure_monitored(p)
+            if msg is None or not msg.startswith("wait"):
+                p["monitored_ok"] = True
+                jsave("placeholders.json", ph)
+            if msg:
+                log(f"watch: {p['artist']} request check: {msg}")
+        if p["state"] == "requested" and album_imported(p):
             if not apply:
                 log(f"watch: {p['artist']} imported -> would remove placeholder (dry run)")
                 continue
