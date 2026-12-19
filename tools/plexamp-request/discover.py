@@ -26,7 +26,7 @@ CAP_VISIBLE, CAP_DAILY = int(E("CAP_VISIBLE", "8")), int(E("CAP_DAILY", "3"))
 STALE_DAYS = int(E("STALE_DAYS", "14"))
 TEST = "--test" in sys.argv  # build NAME --test: a test placeholder; its like does not count toward CAP_DAILY
 LIDARR_ROOT, QP, MP = E("LIDARR_ROOT", "/music/Music"), int(E("LIDARR_QP", "1")), int(E("LIDARR_MP", "3"))
-PREVIEW, POOL = int(E("PREVIEW", "3")), int(E("PREVIEW_POOL", "8"))  # preview songs per suggested artist (0 = old spoken placeholder), candidates
+PREVIEW, POOL = int(E("PREVIEW", "5")), int(E("PREVIEW_POOL", "8"))  # preview songs per suggested artist (0 = old spoken placeholder), candidates
 VISIBLE_DAYS, PER_SEED, PL_SEEDS = int(E("VISIBLE_DAYS", "10")), int(E("PER_SEED", "4")), int(E("PL_SEEDS", "5"))
 RECENT_N, INDEX_DAYS, INDEX_PER_TICK = int(E("RECENT_N", "6")), int(E("INDEX_DAYS", "7")), int(E("INDEX_PER_TICK", "12"))
 UA = "plexamp-request/0.1"
