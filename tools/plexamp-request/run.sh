@@ -8,7 +8,7 @@ K=$(grep -o "<ApiKey>[^<]*" /mnt/cache/appdata/lidarr/config.xml | cut -d'>' -f2
 P=$(grep -o "<Port>[^<]*" /mnt/cache/appdata/lidarr/config.xml | cut -d'>' -f2)
 IP=$(docker inspect lidarr --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' | awk '{print $1}')
 : "${PH_SECTION:=4}" "${PH_ROOT_HOST:=/ph}" "${PH_ROOT_PLEX:=/All Media/Audio/Audiobooks/_Discover (test)}" "${PH_HOST_DIR:=/mnt/user/Audio/Audiobooks/_Discover (test)}"
-export PH_SECTION PH_ROOT_HOST PH_ROOT_PLEX CAP_VISIBLE CAP_DAILY PL_TITLE
+export PH_SECTION PH_ROOT_HOST PH_ROOT_PLEX CAP_VISIBLE CAP_DAILY PL_TITLE PREVIEW PL_SEEDS VISIBLE_DAYS PER_SEED BUILD_PER_TICK
 IMG=python:3.12-alpine; NEED=""; APP=discover.py; EXTRA=()
 if docker image inspect plexamp-request:2 >/dev/null 2>&1; then IMG=plexamp-request:2
 elif docker image inspect plexamp-request:1 >/dev/null 2>&1; then IMG=plexamp-request:1
@@ -25,6 +25,6 @@ esac
 mkdir -p "$D/state"; case "$1" in build|watch|standin) mkdir -p "$PH_HOST_DIR";; esac; [ -d "$PH_HOST_DIR" ] || PH_HOST_DIR="$D/state/empty"; mkdir -p "$PH_HOST_DIR"
 exec nice -n 19 ionice -c3 docker run --rm --network host --cpus=0.5 --cpu-shares=2 \
   -e PLEX_ADMIN="$T" -e PLEX_USERS="$EU,$T" -e LIDARR_URL="http://${IP:-127.0.0.1}:$P" -e LIDARR_KEY="$K" \
-  -e PH_SECTION -e PH_ROOT_HOST -e PH_ROOT_PLEX -e STATE=/state -e TZ=Europe/Berlin -e CAP_VISIBLE -e CAP_DAILY -e PL_TITLE "${EXTRA[@]}" \
+  -e PH_SECTION -e PH_ROOT_HOST -e PH_ROOT_PLEX -e STATE=/state -e TZ=Europe/Berlin -e CAP_VISIBLE -e CAP_DAILY -e PL_TITLE -e PREVIEW -e PL_SEEDS -e VISIBLE_DAYS -e PER_SEED -e BUILD_PER_TICK "${EXTRA[@]}" \
   -v "$D/$APP:/app/$APP:ro" -v "$D/state:/state" -v "$PH_HOST_DIR:/ph" \
   "$IMG" sh -c "$NEED python -I /app/$APP \"\$@\"" sh "$@"

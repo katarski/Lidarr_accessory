@@ -35,8 +35,12 @@ ALBUM_BAD = ["live", "karaoke", "tribute", "originally performed", "in the style
 AUDIO_EXT = (".mp3", ".flac", ".m4a")
 
 
+DL = [None]  # optional earlier deadline for the part of the pass that is running
+
+
 def left():
-    return BUDGET - (time.time() - T0)
+    r = BUDGET - (time.time() - T0)
+    return min(r, DL[0] - time.time()) if DL[0] else r
 
 
 def log(msg):
@@ -405,7 +409,7 @@ def placeholders():
 
 def album_dir_ok(mbid):
     p = placeholders().get(mbid)
-    return p and p.get("state") == "requested" and os.path.isdir(p["dir"]), p
+    return p and p.get("state") in ("requested", "visible") and os.path.isdir(p["dir"]), p
 
 
 def place(st, t, src_path, ext, target_dir, test):
@@ -537,17 +541,56 @@ def artist_of(st):
 
 def ensure_state(all_st, p):
     st = all_st.get(p["albumMbid"])
+    if st and st.get("closed") and p["state"] == "visible":
+        st = None  # the same album suggested again later: its old files are gone, start clean
     if not st:
         rel, tracks = tracklist(p["albumMbid"])
         st = {"artist": p["artist"], "artistMbid": p["artistMbid"], "album": p["album"], "albumMbid": p["albumMbid"],
               "release": rel, "tracks": tracks, "started": time.time(), "ratings": {}}
+        if p.get("preview") and p["state"] == "visible":
+            st["preview_only"] = True
         all_st[p["albumMbid"]] = st
         log(f"{p['artist']} / {p['album']}: {len(tracks)} tracks from release {rel}")
+    dropped = p.get("dropped_tracks") or []
+    for t in st["tracks"]:
+        if any(title_ok(d, t["title"]) for d in dropped):
+            if t["state"] != "cancelled":  # a disliked song: file gone (watcher), never fetched again
+                t["state"], t["file"] = "cancelled", None
+    if st.get("preview_only"):
+        if p["state"] == "requested":  # liked: the whole album now (the preview songs stay, the rest is fetched)
+            st["preview_only"] = False
+            for t in st["tracks"]:
+                if t["state"] == "skipped":
+                    t["state"] = "pending"
+        else:
+            select_preview(st, p)
     return st
 
 
+def select_preview(st, p):
+    """Only PREVIEW songs of the album are fetched while it is a suggestion: Deezer's top tracks of it, in order
+    (a disliked one is replaced by the next), else the first tracks."""
+    n = dv.PREVIEW
+    live = [t for t in st["tracks"] if t["state"] != "cancelled"]
+    order = []
+    for title in p.get("pool") or []:
+        m = next((t for t in live if title_ok(title, t["title"]) and t not in order), None)
+        if m:
+            order.append(m)
+    for t in live:
+        if t not in order:
+            order.append(t)
+    want = order[:n]
+    for t in live:
+        if t in want:
+            if t["state"] == "skipped":
+                t["state"] = "pending"
+        elif t["state"] == "pending":
+            t["state"] = "skipped"
+
+
 def run_album(all_st, st, target_dir, test, daily, save):
-    final = ("ok", "failed", "cancelled")
+    final = ("ok", "failed", "cancelled", "skipped")
     while left() > 60 and daily[0] < DAILY:
         open_ = [t for t in st["tracks"] if t["state"] not in final]
         if not open_ or (not test and not album_dir_ok(st["artistMbid"])[0]):
@@ -645,6 +688,7 @@ def pass_apply():
                     log(f"{p['artist']}: rating carry-over failed this pass: {e}")
     save()
     req = sorted((p for p in ph.values() if p["state"] == "requested"), key=lambda p: p.get("requested", 0))
+    DL[0] = T0 + max(120, BUDGET - 240)  # requested albums first, but they leave the preview songs a share of the pass
     for p in req:
         st = ensure_state(all_st, p)
         save()
@@ -658,14 +702,36 @@ def pass_apply():
         if after > before:
             dv.scan(os.path.relpath(p["dir"], dv.ROOT_HOST))
             log(f"{p['artist']} / {p['album']}: {after}/{len(st['tracks'])} stand-ins live")
-        if any(t["state"] not in ("ok", "failed", "cancelled") for t in st["tracks"]):
+        if any(t["state"] not in ("ok", "failed", "cancelled", "skipped") for t in st["tracks"]):
             break  # one album at a time
         if left() < 60:
             break
     save()
+    # preview songs of the visible suggestions (a few top songs per suggested artist, never whole albums)
+    DL[0] = None
+    work_left = False
+    for p in [q for q in ph.values() if q["state"] == "visible" and q.get("preview")]:
+        if left() < 90 or daily[0] >= DAILY:
+            work_left = True
+            break
+        try:
+            st = ensure_state(all_st, p)
+            save()
+            before = sum(1 for t in st["tracks"] if t["state"] == "ok")
+            run_album(all_st, st, p["dir"], False, daily, save)
+            after = sum(1 for t in st["tracks"] if t["state"] == "ok")
+            if after > before:
+                dv.scan(os.path.relpath(p["dir"], dv.ROOT_HOST))
+                log(f"{p['artist']} / {p['album']}: {after} preview songs live")
+            if any(t["state"] not in ("ok", "failed", "cancelled", "skipped") for t in st["tracks"]):
+                work_left = True
+        except Exception as e:
+            log(f"{p['artist']}: preview pass failed: {e}")
+            work_left = True
+    save()
     slsk_tidy()
-    idle = not req and all(v.get("closed") and (v["closed"] != "done" or not v.get("ratings") or v.get("carried"))
-                           for k, v in all_st.items() if k != "_daily")
+    idle = not req and not work_left and all(v.get("closed") or v.get("preview_only") for k, v in all_st.items() if k != "_daily") \
+        and all(v.get("closed") != "done" or not v.get("ratings") or v.get("carried") for k, v in all_st.items() if k != "_daily")
     marker = os.path.join(dv.STATE, "standin.idle")
     if idle:
         open(marker, "w").close()

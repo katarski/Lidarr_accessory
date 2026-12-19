@@ -124,7 +124,7 @@ check("F4 next tick retries the retitle", W["titles"]["9"] == "Downloading B9...
 # ---- kept behaviour ----
 W["ratings"] = {"4": 2}
 ph, d, b, lg = run({"D": mk("Nobody", "4", "mbD")})
-check("dislike still drops + blocklists", ph["D"]["state"] == "dropped" and b == ["Nobody"] and "actions: disliked 1" in lg)
+check("legacy spoken track dislike drops only that suggestion, NO blocklist (Dan 12-19 19:1x)", ph["D"]["state"] == "dropped" and b == [] and "actions: album disliked 1" in lg)
 W["ratings"] = {"1": 10, "4": 10}
 ph, d, b, lg = run({"T": mk("Nobody", "4", "mbD", test=True), "N": mk("Nobody2", "1", "mbN")}, {day: 3})
 check("cap + --test kept", ph["T"]["state"] == "requested" and ph["N"]["state"] == "visible" and d[day] == 3 and "daily cap 3 reached" in lg)

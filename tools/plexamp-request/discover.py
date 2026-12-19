@@ -26,6 +26,9 @@ CAP_VISIBLE, CAP_DAILY = int(E("CAP_VISIBLE", "8")), int(E("CAP_DAILY", "3"))
 STALE_DAYS = int(E("STALE_DAYS", "14"))
 TEST = "--test" in sys.argv  # build NAME --test: a test placeholder; its like does not count toward CAP_DAILY
 LIDARR_ROOT, QP, MP = E("LIDARR_ROOT", "/music/Music"), int(E("LIDARR_QP", "1")), int(E("LIDARR_MP", "3"))
+PREVIEW, POOL = int(E("PREVIEW", "3")), int(E("PREVIEW_POOL", "8"))  # preview songs per suggested artist (0 = old spoken placeholder), candidates
+VISIBLE_DAYS, PER_SEED, PL_SEEDS = int(E("VISIBLE_DAYS", "10")), int(E("PER_SEED", "4")), int(E("PL_SEEDS", "5"))
+RECENT_N, INDEX_DAYS, INDEX_PER_TICK = int(E("RECENT_N", "6")), int(E("INDEX_DAYS", "7")), int(E("INDEX_PER_TICK", "12"))
 UA = "plexamp-request/0.1"
 
 
@@ -105,23 +108,101 @@ def liked_artists():
     return w
 
 
+def recent_artists(days=60):
+    """Artists each listener played lately (Plex lastViewedAt), newest first; weight falls with the rank."""
+    w = {}
+    for tok in USERS:
+        try:
+            md = plex(f"/library/sections/{MUSIC}/all", tok, type=8, sort="lastViewedAt:desc",
+                      **{"X-Plex-Container-Start": 0, "X-Plex-Container-Size": RECENT_N})["MediaContainer"].get("Metadata", [])
+        except Exception:
+            continue
+        for i, a in enumerate(md):
+            if a.get("lastViewedAt") and time.time() - a["lastViewedAt"] < days * 86400:
+                w.setdefault(a["ratingKey"], [a["title"], 0])[1] += 3 * (1 - i / (RECENT_N + 1))
+    return w
+
+
+def seeds():
+    """Artists the listeners like or play: {ratingKey: [name, weight]}, strongest first."""
+    out = {}
+    for src in (liked_artists(), recent_artists()):
+        for k, (n, c) in src.items():
+            out.setdefault(k, [n, 0])[1] += c
+    return dict(sorted(out.items(), key=lambda kv: -kv[1][1]))
+
+
+def deezer_related(name):
+    try:
+        dz = http("GET", "https://api.deezer.com/search/artist?limit=5&q=" + urllib.parse.quote(name))["data"]
+        dz = next((d for d in dz if norm(d["name"]) == norm(name)), None)
+        if not dz:
+            return []
+        return [d["name"] for d in http("GET", f"https://api.deezer.com/artist/{dz['id']}/related?limit=15")["data"]]
+    except Exception as e:
+        log(f"index: deezer related failed for {name}: {e}")
+        return []
+
+
+def related_of(rk, title, index, force=False):
+    """The related-artist index entry of one library artist: Plex's own Similar + Deezer related (both keyless);
+    refreshed after INDEX_DAYS. Returns the ordered name list (Plex first, then Deezer ones not yet named)."""
+    e = index.get(str(rk))
+    if e and not force and time.time() - e["ts"] < INDEX_DAYS * 86400:
+        return e["names"]
+    try:
+        m = plex(f"/library/metadata/{rk}")["MediaContainer"]["Metadata"][0]
+        names = [s["tag"] for s in m.get("Similar", [])]
+    except Exception:
+        return e["names"] if e else []
+    for n in deezer_related(title):
+        if norm(n) not in {norm(x) for x in names}:
+            names.append(n)
+    index[str(rk)] = {"title": title, "ts": time.time(), "names": names}
+    return names
+
+
+def index_library(index, budget=INDEX_PER_TICK):
+    """Widen the index toward the whole library, most played artists first, a few per tick (no downloads)."""
+    done = 0
+    try:
+        md = plex(f"/library/sections/{MUSIC}/all", type=8, sort="viewCount:desc",
+                  **{"X-Plex-Container-Start": 0, "X-Plex-Container-Size": 400})["MediaContainer"].get("Metadata", [])
+    except Exception:
+        return 0
+    for a in md:
+        if done >= budget:
+            break
+        e = index.get(str(a["ratingKey"]))
+        if e and time.time() - e["ts"] < INDEX_DAYS * 86400:
+            continue
+        related_of(a["ratingKey"], a["title"], index)
+        done += 1
+    return done
+
+
 def suggest(n=10, quiet=False):
     names, _ = library_names()
     block = {norm(x) for x in jload("blocklist.json", [])}
-    shown = {norm(p["artist"]) for p in jload("placeholders.json", {}).values()}
-    score, why = {}, {}
-    for rk, (seed, cnt) in liked_artists().items():
-        try:
-            m = plex(f"/library/metadata/{rk}")["MediaContainer"]["Metadata"][0]
-        except Exception:
-            continue
-        sim = [s["tag"] for s in m.get("Similar", [])]
+    now = time.time()
+    snooze = {norm(k) for k, v in jload("snooze.json", {}).items() if v > now}
+    ph = jload("placeholders.json", {})
+    shown = {norm(p["artist"]) for p in ph.values() if p["state"] in ("visible", "requested")}
+    index = jload("related-index.json", {})
+    score, why, per_seed = {}, {}, {}
+    for rk, (seed, cnt) in seeds().items():
+        sim = related_of(rk, seed, index)
+        taken = 0
         for i, s in enumerate(sim):
             k = norm(s)
-            if k in names or k in block or k in shown:
+            if k in names or k in block or k in shown or k in snooze:
                 continue
+            if taken >= PER_SEED * 3:  # a seed nominates at most 3x PER_SEED names so the next seeds get their turn
+                break
+            taken += 1
             score[k] = score.get(k, 0) + cnt * (1 - i / (len(sim) + 1))
             why.setdefault(k, [s, []])[1].append(seed)
+    jsave("related-index.json", index)
     out = sorted(score, key=lambda k: -score[k])[:n]
     res = [{"artist": why[k][0], "score": round(score[k], 1), "seeds": why[k][1][:3]} for k in out]
     if not quiet:
@@ -133,7 +214,7 @@ def suggest(n=10, quiet=False):
 LMD = "https://api.lidarr.audio/api/v0.4"
 
 
-def pick_album(artist):
+def pick_album(artist, skip=()):
     """Most popular studio album: Deezer top-track ranks (keyless API) + Lidarr metadata ratings; Christmas albums skipped."""
     look = lidarr("/artist/lookup?term=" + urllib.parse.quote(artist))
     a = next((x for x in look if norm(x["artistName"]) == norm(artist)), None)
@@ -144,7 +225,11 @@ def pick_album(artist):
               and "Official" in (x.get("ReleaseStatuses") or ["Official"])]
     if not studio:
         return None
+    studio = [x for x in studio if x["Id"] not in skip] or []
+    if not studio:
+        return None
     score = {x["Id"]: 0.0 for x in studio}
+    tops = {x["Id"]: [] for x in studio}  # Deezer top-track titles per album, best first = the preview songs
     try:
         dz = http("GET", "https://api.deezer.com/search/artist?limit=5&q=" + urllib.parse.quote(artist))["data"]
         dz = next((d for d in dz if norm(d["name"]) == norm(artist)), None)
@@ -155,6 +240,7 @@ def pick_album(artist):
                 for x in studio:
                     if norm(x["Title"]) == at:
                         score[x["Id"]] += 25 - i
+                        tops[x["Id"]].append(t["title"])
     except Exception as e:
         log(f"pick: deezer failed for {artist}: {e}")
     info = {}
@@ -176,7 +262,7 @@ def pick_album(artist):
     cover = next((i.get("Url") for i in d.get("images", []) if i.get("CoverType") == "Cover"), None)
     return {"artist": a["artistName"], "artistMbid": a["foreignArtistId"], "album": best["Title"],
             "albumMbid": best["Id"], "year": (best.get("ReleaseDate") or "")[:4], "cover": cover,
-            "score": score[best["Id"]]}
+            "score": score[best["Id"]], "top": tops[best["Id"]]}
 
 
 # ---------- placeholders ----------
@@ -185,12 +271,33 @@ def safe(s):
 
 
 def build(artist, seeds=None):
-    info = pick_album(artist)
+    skip = set(jload("skipped-albums.json", {}).get(artist, []))
+    info = pick_album(artist, skip)
     if not info:
         log(f"build: no album found for {artist}")
         return None
     adir = os.path.join(ROOT_HOST, safe(info["artist"]), safe(f"Request - {info['album']}"))
     os.makedirs(adir, exist_ok=True)
+    if PREVIEW:
+        # Spotify-style suggestion: no spoken track. The folder gets the artist's top songs as checked stand-ins
+        # (standin.py, YouTube first, Soulseek fallback); a like on any of them, the album or the artist requests the album.
+        cover = os.path.join(adir, "cover.jpg")
+        if info["cover"]:
+            try:
+                with open(cover, "wb") as f:
+                    f.write(http("GET", info["cover"], {"Accept": "image/*"}))
+            except Exception as e:
+                log(f"build: cover fetch failed for {artist}: {e}")
+        info.update({"dir": adir, "file": None, "seeds": seeds or [], "state": "visible", "created": time.time(),
+                     "preview": True, "pool": info.pop("top", [])[:POOL], "dropped_tracks": []})
+        with open(os.path.join(adir, "request.json"), "w") as f:
+            json.dump(info, f, indent=1, ensure_ascii=False)
+        ph = jload("placeholders.json", {})
+        ph[info["artistMbid"]] = info
+        jsave("placeholders.json", ph)
+        wake_standin()
+        log(f"build: suggestion {info['artist']} / {info['album']} ({info['albumMbid']}), preview pool {len(info['pool'])}")
+        return info
     like = f", like {', '.join(seeds)}" if seeds else ""
     text = (f"Suggested for you: {info['artist']}{like}. The album would be {info['album']}"
             f"{', from ' + info['year'] if info['year'] else ''}. Like this track to download it. Dislike it to hide this suggestion.")
@@ -229,14 +336,35 @@ def build(artist, seeds=None):
     return info
 
 
+def wake_standin():
+    try:
+        os.remove(os.path.join(STATE, "standin.idle"))
+    except OSError:
+        pass
+
+
 def scan(sub=""):
     path = ROOT_PLEX + ("/" + sub if sub else "")
     plex(f"/library/sections/{PHSEC}/refresh", path=path)
     log(f"scan: partial scan of {path}")
 
 
+def preview_tracks(p, tok=None):
+    """The suggestion album's Plex tracks (with this listener's userRating), found by file path: (album, [tracks])."""
+    prefix = p["dir"].replace(ROOT_HOST, ROOT_PLEX, 1) + "/"
+    albums = plex(f"/library/sections/{PHSEC}/all", tok, type=9, title=f"Request - {p['album']}")["MediaContainer"].get("Metadata", [])
+    for a in albums:
+        kids = plex(f"/library/metadata/{a['ratingKey']}/children", tok)["MediaContainer"].get("Metadata", [])
+        ok = [k for k in kids if any(pt.get("file", "").startswith(prefix) for m in k.get("Media", []) for pt in m.get("Part", []))]
+        if ok:
+            return a, sorted(ok, key=lambda k: (k.get("parentIndex", 1), k.get("index", 0)))
+    return None, []
+
+
 def find_item(p):
-    """The placeholder's Plex track (ratingKey, its album and artist keys), found by file path."""
+    """The placeholder's Plex track (ratingKey, its album and artist keys), found by file path (a preview: its first song)."""
+    if p.get("preview"):
+        return (preview_tracks(p)[1] or [None])[0]
     plexfile = p["dir"].replace(ROOT_HOST, ROOT_PLEX, 1) + "/" + p["file"]
     md = plex(f"/library/sections/{PHSEC}/all", type=10, **{"track.title": f"Like to get {p['album']}"})["MediaContainer"].get("Metadata", [])
     for t in md:
@@ -258,6 +386,62 @@ def rating(keys, tok):
         if r is not None:
             best = r if best is None else (max(best, r) if r >= 8 else min(best, r))
     return best
+
+
+def verdict(p, t):
+    """What the listeners did with a visible suggestion (Dan 2026-12-19: a disliked SONG must not cost the artist).
+    Likes at any level (track, album, artist) win. Dislikes (<= 2 = 0.5-1 star, or Plexamp's one-star "dislike"):
+    artist item -> artist is dropped + blocklisted; album -> that album is dropped (another album of the artist may
+    come); a single song -> only that song is dropped (a replacement song is fetched). Legacy spoken placeholders have
+    one track: a dislike on it counts as an album dislike."""
+    out = {"like": False, "artist": False, "album": False, "tracks": {}}
+    for tok in dict.fromkeys(USERS + [ADMIN]):
+        ra, rb = rating([t.get("grandparentRatingKey")], tok), rating([t.get("parentRatingKey")], tok)
+        if p.get("preview"):
+            kids = preview_tracks(p, tok)[1]
+            rs = [(k, k.get("userRating")) for k in kids]
+        else:
+            rs = [(t, rating([t["ratingKey"]], tok))]
+        out["like"] |= any(r is not None and r >= 8 for r in [ra, rb] + [r for _, r in rs])
+        out["artist"] |= ra is not None and ra <= 2
+        out["album"] |= rb is not None and rb <= 2
+        for k, r in rs:
+            if r is not None and r <= 2:
+                out["tracks"][str(k["ratingKey"])] = k
+    if not p.get("preview") and out["tracks"]:
+        out["album"], out["tracks"] = True, {}
+    return out
+
+
+def drop_tracks(p, bad):
+    """Remove only the disliked songs of a suggestion; the album and artist stay, standin.py fetches replacements."""
+    prefix = p["dir"].replace(ROOT_HOST, ROOT_PLEX, 1) + "/"
+    for k in bad.values():
+        for m in k.get("Media", []):
+            for pt in m.get("Part", []):
+                f = pt.get("file", "")
+                if f.startswith(prefix):
+                    try:
+                        os.remove(os.path.join(p["dir"], f[len(prefix):]))
+                    except OSError:
+                        pass
+        p.setdefault("dropped_tracks", []).append(k["title"])
+        log(f"watch: {p['artist']} song disliked -> only '{k['title']}' dropped, artist and album stay")
+    wake_standin()
+    scan(os.path.relpath(p["dir"], ROOT_HOST))
+
+
+def skip_album(p):
+    sk = jload("skipped-albums.json", {})
+    if p["albumMbid"] not in sk.setdefault(p["artist"], []):
+        sk[p["artist"]].append(p["albumMbid"])
+    jsave("skipped-albums.json", sk)
+
+
+def snooze_artist(name, days=30):
+    z = jload("snooze.json", {})
+    z[name] = time.time() + days * 86400
+    jsave("snooze.json", z)
 
 
 def in_library_check():
@@ -289,14 +473,24 @@ def retitle(rk, title):
     plex(f"/library/sections/{PHSEC}/all", method="PUT", type=10, id=rk, **{"title.value": title, "title.locked": 1})
 
 
-def placeholder_disliked(p):
-    """A requested placeholder's own track or album rated <= 2 by any listener (stand-in tracks do not count)."""
+def requested_verdict(p):
+    """After the request: the "Downloading" track (legacy) or the album rated <= 2 -> "album" (suggestion dropped, Lidarr keeps
+    the album, artist stays); the artist item rated <= 2 -> "artist" (blocklisted). Stand-in songs are not judged here:
+    their ratings are carried onto the real tracks."""
     k = str(p["ratingKey"])
     try:
-        keys = [k, plex(f"/library/metadata/{k}")["MediaContainer"]["Metadata"][0]["parentRatingKey"]]
+        m = plex(f"/library/metadata/{k}")["MediaContainer"]["Metadata"][0]
     except Exception:
-        return False
-    return any(r is not None and r <= 2 for r in (rating(keys, tok) for tok in USERS + [ADMIN]))
+        return None
+    res = None
+    for tok in dict.fromkeys(USERS + [ADMIN]):
+        ra, rb = rating([m.get("grandparentRatingKey")], tok), rating([m.get("parentRatingKey")], tok)
+        rt = None if p.get("preview") else rating([k], tok)
+        if ra is not None and ra <= 2:
+            return "artist"
+        if any(r is not None and r <= 2 for r in (rb, rt)):
+            res = "album"
+    return res
 
 
 def request_album(p):
@@ -358,47 +552,22 @@ MACHINE = E("PLEX_MACHINE", "d04a0e63012183114bf601942b418b415b7f6258")
 PL_TITLE = E("PL_TITLE", "\U0001F50E Discover")
 
 
-def sync_playlist():
-    """Keep the listener's (USERS[0]) plain playlist = the visible placeholders; when the placeholders live in another
-    library than Music, one anchor track (the listener's newest liked track) keeps the playlist visible in Music."""
-    if "--apply" not in sys.argv or not USERS:
-        return
-    tok = USERS[0]
-    ph = jload("placeholders.json", {})
-    want = []
-    for p in ph.values():
-        if p["state"] in ("visible", "requested"):
-            t = find_item(p) if p["state"] == "visible" or not p.get("ratingKey") else None
-            k = (t or {}).get("ratingKey") or p.get("ratingKey")
-            if k:
-                p["ratingKey"] = k
-                kids = []
-                if p["state"] == "requested":  # the "Downloading" track first, then its stand-ins in album order
-                    try:
-                        par = plex(f"/library/metadata/{k}")["MediaContainer"]["Metadata"][0]["parentRatingKey"]
-                        kids = plex(f"/library/metadata/{par}/children")["MediaContainer"].get("Metadata", [])
-                        kids = [str(c["ratingKey"]) for c in sorted(kids, key=lambda c: (c.get("parentIndex", 1), c.get("index", 0)))]
-                    except Exception:
-                        kids = []
-                for x in [str(k)] + [c for c in kids if c != str(k)]:
-                    if x not in want:
-                        want.append(x)
-    jsave("placeholders.json", ph)
-    if PHSEC != MUSIC:
-        liked = plex(f"/library/sections/{MUSIC}/all", tok, type=10, sort="lastRatedAt:desc",
-                     **{"userRating>>": 7, "X-Plex-Container-Size": 1})["MediaContainer"].get("Metadata", [])
-        if liked:
-            want.append(str(liked[0]["ratingKey"]))
+def sync_one(tok, title, want):
+    """Make the listener's plain audio playlist TITLE hold exactly the ratingKeys WANT, in that order."""
     pls = plex("/playlists", tok, playlistType="audio")["MediaContainer"].get("Metadata", [])
-    pl = next((x for x in pls if x["title"] == PL_TITLE and not x.get("smart")), None)
+    pl = next((x for x in pls if x["title"] == title and not x.get("smart")), None)
     uri = lambda keys: f"server://{MACHINE}/com.plexapp.plugins.library/library/metadata/" + ",".join(keys)
     if not pl:
         if want:
-            plex("/playlists", tok, "POST", type="audio", smart=0, title=PL_TITLE, uri=uri(want))
-            log(f"playlist: created {PL_TITLE} with {len(want)} items")
+            plex("/playlists", tok, "POST", type="audio", smart=0, title=title, uri=uri(want))
+            log(f"playlist: created {title} with {len(want)} items")
         return
     items = plex(f"/playlists/{pl['ratingKey']}/items", tok)["MediaContainer"].get("Metadata", [])
     have = {str(i["ratingKey"]): i["playlistItemID"] for i in items}
+    if not want:
+        plex(f"/playlists/{pl['ratingKey']}", tok, "DELETE")
+        log(f"playlist: {title} deleted (nothing to show)")
+        return
     for k, iid in have.items():
         if k not in want:
             plex(f"/playlists/{pl['ratingKey']}/items/{iid}", tok, "DELETE")
@@ -406,7 +575,7 @@ def sync_playlist():
     if add:
         plex(f"/playlists/{pl['ratingKey']}/items", tok, "PUT", uri=uri(add))
     if add or set(have) - set(want):
-        log(f"playlist: {PL_TITLE} +{len(add)} -{len(set(have) - set(want))}")
+        log(f"playlist: {title} +{len(add)} -{len(set(have) - set(want))}")
     items = plex(f"/playlists/{pl['ratingKey']}/items", tok)["MediaContainer"].get("Metadata", []) if (add or set(have) - set(want)) else items
     order = [str(i["ratingKey"]) for i in items]
     if order != [k for k in want if k in order]:
@@ -416,7 +585,61 @@ def sync_playlist():
             if k in iid:
                 plex(f"/playlists/{pl['ratingKey']}/items/{iid[k]}/move", tok, "PUT", **({"after": prev} if prev else {}))
                 prev = iid[k]
-        log(f"playlist: {PL_TITLE} reordered")
+        log(f"playlist: {title} reordered")
+
+
+SEED_PL = "\U0001F3A7 Fans also like "
+
+
+def sync_playlist():
+    """Listener's (USERS[0]) plain playlists: PL_TITLE = all visible/requested suggestions; "Fans also like SEED" for the
+    PL_SEEDS strongest seeds = the suggested artists that seed brought in (their preview songs, similarity order)."""
+    if "--apply" not in sys.argv or not USERS:
+        return
+    tok = USERS[0]
+    ph = jload("placeholders.json", {})
+    want, per = [], {}
+    for p in ph.values():
+        if p["state"] in ("visible", "requested"):
+            mine = []
+            if p.get("preview"):
+                mine = [str(k["ratingKey"]) for k in preview_tracks(p)[1]]
+                if mine:
+                    p["ratingKey"] = p.get("ratingKey") or mine[0]
+            else:
+                t = find_item(p) if p["state"] == "visible" or not p.get("ratingKey") else None
+                k = (t or {}).get("ratingKey") or p.get("ratingKey")
+                if k:
+                    p["ratingKey"] = k
+                    kids = []
+                    if p["state"] == "requested":  # the "Downloading" track first, then its stand-ins in album order
+                        try:
+                            par = plex(f"/library/metadata/{k}")["MediaContainer"]["Metadata"][0]["parentRatingKey"]
+                            kids = plex(f"/library/metadata/{par}/children")["MediaContainer"].get("Metadata", [])
+                            kids = [str(c["ratingKey"]) for c in sorted(kids, key=lambda c: (c.get("parentIndex", 1), c.get("index", 0)))]
+                        except Exception:
+                            kids = []
+                    mine = [str(k)] + [c for c in kids if c != str(k)]
+            for x in mine:
+                if x not in want:
+                    want.append(x)
+            for sd in p.get("seeds", []):
+                per.setdefault(sd, []).extend(x for x in mine if x not in per.get(sd, []))
+    jsave("placeholders.json", ph)
+    if PHSEC != MUSIC:
+        liked = plex(f"/library/sections/{MUSIC}/all", tok, type=10, sort="lastRatedAt:desc",
+                     **{"userRating>>": 7, "X-Plex-Container-Size": 1})["MediaContainer"].get("Metadata", [])
+        if liked:
+            want.append(str(liked[0]["ratingKey"]))
+    sync_one(tok, PL_TITLE, want)
+    if PREVIEW:
+        top = [n for _, (n, _w) in seeds().items() if per.get(n)][:PL_SEEDS]
+        for n in top:
+            sync_one(tok, SEED_PL + n, per[n])
+        for x in plex("/playlists", tok, playlistType="audio")["MediaContainer"].get("Metadata", []):
+            if x["title"].startswith(SEED_PL) and x["title"][len(SEED_PL):] not in top and not x.get("smart"):
+                plex(f"/playlists/{x['ratingKey']}", tok, "DELETE")
+                log(f"playlist: {x['title']} deleted (seed no longer strong)")
 
 
 def watch():
@@ -443,15 +666,19 @@ def watch():
                 remove(p, f"not imported after {STALE_DAYS} days; Lidarr keeps the album monitored")
                 did("stale")
             continue
+        if p["state"] == "visible" and apply and time.time() - p.get("created", time.time()) > VISIBLE_DAYS * 86400:
+            # refresh: a suggestion nobody touched for VISIBLE_DAYS makes room for a fresh one from current plays/likes
+            p["state"] = "dropped"
+            snooze_artist(p["artist"])
+            remove(p, f"not touched for {VISIBLE_DAYS} days; artist snoozed 30 days, no blocklist")
+            did("aged out")
+            continue
         if p["state"] == "visible":
             t = find_item(p)
             if not t:
                 continue
-            keys = [t["ratingKey"], t.get("parentRatingKey"), t.get("grandparentRatingKey")]
-            rs = [rating(keys, tok) for tok in USERS + [ADMIN]]
-            liked = any(r is not None and r >= 8 for r in rs)
-            disliked = any(r is not None and r <= 2 for r in rs)
-            if liked:
+            v = verdict(p, t)
+            if v["like"]:
                 if not p.get("test") and daily.get(day, 0) >= CAP_DAILY:
                     log(f"watch: {p['artist']} liked, daily cap {CAP_DAILY} reached; waits for tomorrow")
                     continue
@@ -462,22 +689,40 @@ def watch():
                 if not p.get("test"):
                     daily[day] = daily.get(day, 0) + 1
                 p["state"], p["requested"], p["ratingKey"] = "requested", time.time(), str(t["ratingKey"])
+                if p.get("preview"):
+                    p["retitled"] = True  # no spoken track to retitle; stand-ins now fill the album
+                    wake_standin()
                 jsave("placeholders.json", ph); jsave("daily.json", daily)  # saved before anything else can fail: no second add
                 did("requested")
                 log(f"watch: {p['artist']} liked -> {msg}" + (" (test placeholder, not counted)" if p.get("test") else ""))
-                try:
-                    retitle(t["ratingKey"], f"Downloading {p['album']}...")
-                    p["retitled"] = True
-                except Exception as e:  # F4: retried on the next passes (below)
-                    log(f"watch: {p['artist']} retitle failed, retried next pass: {e}")
-            elif disliked:
+                if not p.get("preview"):
+                    try:
+                        retitle(t["ratingKey"], f"Downloading {p['album']}...")
+                        p["retitled"] = True
+                    except Exception as e:  # F4: retried on the next passes (below)
+                        log(f"watch: {p['artist']} retitle failed, retried next pass: {e}")
+            elif v["artist"]:
                 if not apply:
-                    log(f"watch: {p['artist']} disliked -> would drop + blocklist (dry run)")
+                    log(f"watch: {p['artist']} artist disliked -> would drop + blocklist (dry run)")
                     continue
                 block.append(p["artist"])
                 p["state"] = "dropped"
-                remove(p, "disliked")
-                did("disliked")
+                remove(p, "artist rated 0.5-1 star: blocklisted")
+                did("artist disliked")
+            elif v["album"]:
+                if not apply:
+                    log(f"watch: {p['artist']} album disliked -> would drop only the album (dry run)")
+                    continue
+                skip_album(p)
+                p["state"] = "dropped"
+                remove(p, "album/song disliked: only this suggestion; the artist stays eligible with another album")
+                did("album disliked")
+            elif v["tracks"]:
+                if not apply:
+                    log(f"watch: {p['artist']} song disliked -> would drop only that song (dry run)")
+                    continue
+                drop_tracks(p, v["tracks"])
+                did("song disliked")
             elif libcheck and (why := libcheck(p)):
                 # F2: added to Lidarr/Plex by hand meanwhile: same cleanup as a dislike (folder, Plex item, playlist
                 # entry), no blocklist (suggest() skips library artists anyway), no request
@@ -487,13 +732,16 @@ def watch():
                 p["state"], p["dropped_why"] = "dropped", why
                 remove(p, f"{why}; placeholder no longer needed")
                 did("in library")
-        elif p["state"] == "requested" and apply and p.get("ratingKey") and placeholder_disliked(p):
-            # a dislike on the "Downloading" track or its album after the like: stand-ins and placeholder go, the
-            # artist is blocklisted; Lidarr is left as it is (no deletes from here)
-            block.append(p["artist"])
+        elif p["state"] == "requested" and apply and p.get("ratingKey") and (rv := requested_verdict(p)):
+            # a dislike after the request: "artist" -> blocklisted; "album" (or the legacy spoken track) -> only this
+            # suggestion goes; Lidarr is left as it is (no deletes from here)
+            if rv == "artist":
+                block.append(p["artist"])
+            else:
+                skip_album(p)
             p["state"] = "dropped"
-            remove(p, "disliked after the request; Lidarr keeps the album monitored")
-            did("disliked")
+            remove(p, f"{rv} disliked after the request; Lidarr keeps the album monitored")
+            did("artist disliked" if rv == "artist" else "album disliked")
             continue
         elif p["state"] == "requested" and apply and not p.get("monitored_ok"):
             msg = ensure_monitored(p)
@@ -538,7 +786,7 @@ def watch():
             did("failed")
             sugg = []
         for s in sugg:
-            if visible + built >= CAP_VISIBLE:
+            if visible + built >= CAP_VISIBLE or built >= int(E("BUILD_PER_TICK", "6")):
                 break
             try:
                 if build(s["artist"], s["seeds"]):
@@ -554,6 +802,15 @@ def watch():
                 log(f"scan: failed this pass: {e}")
                 did("failed")
             time.sleep(30)
+    if apply:
+        try:
+            idx = jload("related-index.json", {})
+            n = index_library(idx)
+            if n:
+                jsave("related-index.json", idx)
+                act["indexed"] = n
+        except Exception as e:
+            log(f"index: failed this pass: {e}")
     try:
         sync_playlist()
     except Exception as e:
@@ -583,3 +840,11 @@ if __name__ == "__main__":
         sync_playlist()
     elif mode == "watch":
         watch()
+    elif mode == "migrate-legacy":
+        # one-off: the old spoken placeholders (visible, not liked) give way to preview suggestions; no blocklist
+        ph = jload("placeholders.json", {})
+        for p in ph.values():
+            if p["state"] == "visible" and not p.get("preview"):
+                p["state"] = "dropped"
+                remove(p, "replaced by preview suggestions (no blocklist)")
+        jsave("placeholders.json", ph)
