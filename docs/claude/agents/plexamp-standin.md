@@ -71,6 +71,29 @@ Session decision: YouTube primary, Soulseek fallback per track.
 - 13:57 gsnap: 24/25 hashes same as 13:17; `lidarr /rootfolder` changed: its answer carries freeSpace (2,851,229,138,944
   at 13:57), which the import moved; settings fields (path, default profiles/monitor options, tags) read back normal.
   Nothing in my runs writes rootfolders. Park /tmp helpers removed.
+- 14:00 NEXT STEP (coordinator, after commit e676573): (1) follow Pistol Annies to its import, grab a fast release via
+  the interactive search API if needed, confirm cleanup/carry/playlist; (2) watch ticks for the first real like by
+  Dan/Eric (none made by me) and check the ratingKey-at-like fix end to end; time box 90 min -> state written and
+  stop by 15:30; (3) bugs: fix repo + $D with .bak, unit test, deploy that file only. No settings, no Lidarr deletes.
+- 14:00 Pistol Annies: FLAC 24/96 torrent 09F94A07... 649 of 651 MB left after 65 min, Lidarr ETA 8-9 days. Every
+  other release is "rej" only because "Release in queue already meets cutoff: FLAC 24bit". 14:02:38 grabbed the 1337x
+  MP3-320 (75 MB, 4 seeders; hash 929EA4936B10441E49FFE611B4B00626DF8E9DB6) via POST /release: a different torrent,
+  so the import can come from it; the FLAC stays queued and Lidarr upgrades the files if it ever finishes (normal
+  Lidarr behaviour, nothing removed). 14:03 the MP3 sits "queued" (magnet metadata). `tests/lidrel.py` got `V=1`
+  (prints hash, leechers, rejections).
+- 14:25 the MP3 magnet (929EA493...) still has no metadata after 23 min (no peers reachable; indexer seed counts look
+  stale); the FLAC has 648 of 651 MB left. The other candidates are 1-2-seeder torrents or rejected "Unknown Artist"
+  (RuTracker, "Miranda Lambert & Pistol Annies", would not auto-import). No further grabs: each dead torrent only
+  adds a stuck entry to Dan's qBittorrent and I may not delete. Pistol Annies cannot import inside the time box.
+  Open for the session: the stuck MP3 grab is Lidarr queue item hash 929EA4936B10441E49FFE611B4B00626DF8E9DB6 (undo =
+  remove it from Lidarr's queue with "remove from client", a delete I was told not to make). Watching ticks for a
+  real like until 15:30.
+- 15:30 TIME BOX END, stopped. 14:00-15:30: no like or dislike by Dan/Eric (log.txt: no new watch line after 13:50;
+  ticks ran every 5 min, placeholders.json rewritten 15:25:09, 7 placeholders visible, no error in cron.log). The
+  ratingKey-at-like fix is therefore still not seen end to end on a real like. Pistol Annies at 15:29: FLAC 646 of
+  651 MB left (Lidarr ETA 9.7 days), MP3 grab still without metadata, album 48145 0/10 files -> placeholder still
+  requested, stand-ins live, playlist order unchanged (as checked 13:51). No bug found, nothing deployed in this
+  step. Park /tmp helpers (lidq.py, lidrel.py, pawait.sh) removed.
 
 ## Findings
 - YouTube from Park: every yt-dlp client fails over IPv6 with "Sign in to confirm you're not a bot"; over IPv4 (the
@@ -143,6 +166,10 @@ Session decision: YouTube primary, Soulseek fallback per track.
   Artist 899 Tracy Chapman added by the resumed test's like (13:25), album 48156 monitored, release grabbed by me via
   the interactive search API (13:39) and imported (13:41; real Plex album 1070156). Undo (if Dan wants it gone):
   Lidarr DELETE /artist/899 (with or without files) - not done, the album is a normal library album now.
+- Lidarr queue: 14:02:38 extra grab for Pistol Annies album 48145, 1337x MP3-320 75 MB (hash
+  929EA4936B10441E49FFE611B4B00626DF8E9DB6), stuck without metadata. Undo: remove that item from Lidarr's queue
+  (Activity, remove from client) - not done by me (no deletes in Lidarr). The FLAC grab is Lidarr's own.
+- Repo `tools/plexamp-request/tests/lidrel.py`: `V=1` prints hash, leechers, rejections (14:01).
 - Plex: test ratings admin 8 / Eric 6 carried onto 1070158 / 1070157 and cleared again at 13:51 (nothing left).
   standin.json a738bdf1 got the two ratings by a one-off backfill (backup `state/standin.json.bak-backfill`; the
   entry is closed, nothing to undo). `state/g-after3.txt` (hashes).
@@ -169,7 +196,9 @@ Session decision: YouTube primary, Soulseek fallback per track.
 - The ratingKey fix ran live only in the tick path (13:55, no request open) and in the stubbed unit test. The next
   real like (Eric's, from the playlist) shows it end to end: watch stores the key at the like, the stand-ins join the
   playlist, ratings collected without a backfill.
-- Pistol Annies left as is (slow torrent). Once it imports, the same chain runs for it (below).
+- Pistol Annies: two torrents in Lidarr's queue, both nearly dead (FLAC 09F94A07..., 5 MB in 3.5 h; MP3-320 929EA493...,
+  my 14:02 grab, no metadata). Once either imports, the same chain runs for it (below). The session decides whether
+  the stuck MP3 grab gets removed from Lidarr's queue (a delete I was not allowed to make).
 - Import check for Pistol Annies: when Lidarr album 48145 (Hell on Heels, artist 898) has trackFileCount > 0, the next
   watch logs "remove: Pistol Annies (album imported)", `discover/Pistol Annies/` is gone, the stand-in pass logs
   "leftover folder removed"/closes the entry and carries the Lemon Drop rating (admin 10) onto the real track
