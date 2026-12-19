@@ -22,6 +22,15 @@ Agent notes: `docs/claude/agents/plexamp-taste.md`.
   plexamp-request designed it, notes `docs/claude/agents/plexamp-request.md`; session hardened and deployed it). Open:
   first real like -> Lidarr add -> import -> placeholder removed is untested until Eric or Dan likes one; how it looks
   in Plexamp is not seen from here.
+- **2026-12-19 12:12 (Dan): full-song stand-in until the requested album is downloaded.** "will it be better if it extracts a
+  youtube audio quicly of the track until the track/album is downloaded"; after the options (YouTube, Soulseek, Deezer
+  30 s): "lest do youtube then. Make sure to check your work and if it doesnt match - I guess do souleek. honeslty - do
+  the primary as to whicever you belevie will deliver results closest to my request and use the otherwone as a
+  fallback"; then "make sure to test your work for everythign I am requesting for plex". Decision: YouTube primary
+  (fastest per track, album versions via YouTube Music "Topic" uploads), each file checked (duration, title/artist,
+  fingerprint) before it shows; Soulseek (slskd) per track when YouTube has no match or the check fails. Every part of
+  the Plex feature gets a real test on Dan's Plex (placeholder, stand-in playback, like -> Lidarr -> import -> removed,
+  dislike -> blocklist). State 12:12: agent plexamp-standin started (notes `docs/claude/agents/plexamp-standin.md`).
 
 ## Now
 - Containers on Park (read 2026-12-19 10:43): plex (linuxserver), cmdarr (ghcr.io/devianteng/cmdarr:develop), music-assistant,
