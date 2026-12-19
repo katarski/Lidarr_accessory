@@ -2,6 +2,16 @@
 
 Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest first, unchanged. Commit ids are DANIEL's or the scratch clone's as each entry says.
 
+## 2026-12-19 11:12 Request-gated discovery live
+- Agent plexamp-request (Opus 5.5 medium) built and tested the prototype (placeholder in Audiobooks seen by Plex in 16 s,
+  Eric's like/dislike read by the dry run, playlist and retitle tested). Session review: per-placeholder try/except,
+  state saved right after a Lidarr add (no second add on a later failure), 14-day stale cleanup, a None release date
+  crashed pick_album on run 1 (fixed, builds guarded). Test removed (Audiobooks folder, playlist 1069723, state).
+- Music section 10 got the second folder `/All Media/System Backups/Mac/plexamp-request/discover` (PUT 200, both
+  locations listed; Plex started a full Music scan). Runs 11:09/11:10 built 8 placeholders. User Script on */5 with flock.
+- Not yet seen: the placeholders in section 10 (scan running), Eric's "🔎 Discover" playlist (made by the next run
+  after the scan), a real like -> Lidarr add.
+
 ## 2026-12-19 10:55 Plexamp: order for request-triggered discovery
 
 Dan wants discovery of similar artists enabled only behind a trigger seen and pulled in Plex/Plexamp, so nothing downloads unrequested. Agent plexamp-request started (Opus 5.5 medium).

@@ -18,8 +18,10 @@ Agent notes: `docs/claude/agents/plexamp-taste.md`.
   similar artists ... Suggestions show up only after the download": "can we anebale thsi, but I wish there was a
   triggeer adn reflection on plex/plexamp to trigger the download, otheriwse there will be who knows how many things
   that are downloaded without being requested". Goal: suggested artists not in the library are visible in
-  Plexamp first; a download starts only when the listener asks for it there. State: agent plexamp-request (Opus 5.5
-  medium) designs and builds it; nothing downloads on its own.
+  Plexamp first; a download starts only when the listener asks for it there. State 2026-12-19 11:12: LIVE (agent
+  plexamp-request designed it, notes `docs/claude/agents/plexamp-request.md`; session hardened and deployed it). Open:
+  first real like -> Lidarr add -> import -> placeholder removed is untested until Eric or Dan likes one; how it looks
+  in Plexamp is not seen from here.
 
 ## Now
 - Containers on Park (read 2026-12-19 10:43): plex (linuxserver), cmdarr (ghcr.io/devianteng/cmdarr:develop), music-assistant,
@@ -35,5 +37,22 @@ Agent notes: `docs/claude/agents/plexamp-taste.md`.
 - cmdarr (Park :8081, br2.2 192.168.4.205): "[Cmdarr] [Eric] Local Discovery" runs nightly 02:00 fine
   (top_artists_count 1). Failing every night: discovery_lastfm (no Last.fm key), new_releases (Lidarr key empty in
   cmdarr), artist_events (no event keys), library_audit (/music not mounted). Keys are Dan's to enter.
+- **Request-gated discovery (live since 2026-12-19 11:12)**: code `tools/plexamp-request/` (copy on Park
+  `/mnt/user/System Backups/Mac/plexamp-request/`, state in its `state/`: placeholders.json, blocklist.json, daily.json,
+  log.txt, cron.log). Unraid User Script "Plexamp request watcher" every 5 min (flock, timeout 25 min, docker image
+  plexamp-request:1 quiet). Suggestions = Plex's own `Similar` artists of the artists Eric/Dan liked, minus Lidarr +
+  Plex + blocklist. One spoken placeholder track per artist ("Like to get ALBUM", most popular studio album by Deezer
+  top tracks + Lidarr metadata ratings) in `plexamp-request/discover`, which is a second folder of the Music library
+  (section 10, added 2026-12-19 11:12 by API with both locations; outside Lidarr's root and cue_pipeline's mount). Eric's plain
+  playlist "🔎 Discover" follows the placeholders. A like (track, album or artist; Eric or Dan) -> Lidarr adds the
+  artist with only that album monitored, monitorNewItems none, quality profile 1, metadata profile 3, search started;
+  track retitled "Downloading ALBUM..."; removed when the album has files, or after 14 days without import. A dislike
+  -> removed + blocklisted. Caps: 8 shown, 3 requests a day. Visible to every account that shares Music (Eric, Dan,
+  both Pepi accounts). THE RULE: these adds are listener requests by Dan's order of 10:55, not hand repairs;
+  download/import stay the pipeline's. First placeholders: Carrie Underwood, Shawn Colvin, Natalie Merchant, Lee Ann
+  Womack, Pistol Annies, Carly Pearce, Maren Morris, Ashley McBryde.
+  Undo: delete the User Script (schedule.json + customSchedule.cron backups `*.bak-20261219-1109-plexamp`, then
+  `update_cron`), remove the discover folder from Music (PUT /library/sections/10 with only /All Media/Audio/Music),
+  `rm -rf` the discover folder, delete Eric's "🔎 Discover" playlist; artists added are in state/log.txt.
 - Staged: cmdarr Daylist for Eric (New Command -> Daylist, account Eric; singleton, none exists); optional
   top_artists_count 1 -> 5; optional sonic analysis of Classical (heavy, only if Eric listens to it).
