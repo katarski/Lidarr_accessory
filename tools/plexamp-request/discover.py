@@ -7,7 +7,7 @@ Modes:
   scan                 partial scan of ROOT in the placeholder library section
   watch [--apply]      one pass: read ratings on placeholders; like -> request in Lidarr (only with --apply), dislike -> drop + blocklist,
                        requested + imported -> remove placeholder; refill up to CAP_VISIBLE
-Env (set by the wrapper, never stored): PLEX_ADMIN, PLEX_USERS (comma list of user tokens, Eric first), LIDARR_URL, LIDARR_KEY,
+Env (set by the wrapper, never stored): PLEX_ADMIN, PLEX_USERS (comma list of user tokens: Eric, the admin, then every other shared user; the order is kept, standin.py stores ratings by index), LIDARR_URL, LIDARR_KEY,
   PLEX_URL, PH_SECTION (placeholder section), PH_ROOT_HOST (path as this process sees it), PH_ROOT_PLEX (same folder as Plex sees it),
   MUSIC_SECTION (default 10), STATE (state dir), CAP_VISIBLE (8), CAP_DAILY (3).
 """
@@ -97,9 +97,9 @@ def library_names():
     return names, mbids
 
 
-def liked_artists():
+def liked_artists(toks=None):
     w = {}
-    for tok in USERS[:1] + USERS[1:]:
+    for tok in (toks or USERS):
         md = plex(f"/library/sections/{MUSIC}/all", tok, type=10, **{"userRating>>": 7})["MediaContainer"].get("Metadata", [])
         for t in md:
             k = t.get("grandparentRatingKey")
@@ -108,10 +108,10 @@ def liked_artists():
     return w
 
 
-def recent_artists(days=60):
+def recent_artists(days=60, toks=None):
     """Artists each listener played lately (Plex lastViewedAt), newest first; weight falls with the rank."""
     w = {}
-    for tok in USERS:
+    for tok in (toks or USERS):
         try:
             md = plex(f"/library/sections/{MUSIC}/all", tok, type=8, sort="lastViewedAt:desc",
                       **{"X-Plex-Container-Start": 0, "X-Plex-Container-Size": RECENT_N})["MediaContainer"].get("Metadata", [])
@@ -123,10 +123,10 @@ def recent_artists(days=60):
     return w
 
 
-def seeds():
-    """Artists the listeners like or play: {ratingKey: [name, weight]}, strongest first."""
+def seeds(toks=None):
+    """Artists the listeners (all, or only the user tokens TOKS) like or play: {ratingKey: [name, weight]}, strongest first."""
     out = {}
-    for src in (liked_artists(), recent_artists()):
+    for src in (liked_artists(toks=toks), recent_artists(toks=toks)):
         for k, (n, c) in src.items():
             out.setdefault(k, [n, 0])[1] += c
     return dict(sorted(out.items(), key=lambda kv: -kv[1][1]))
@@ -552,8 +552,9 @@ MACHINE = E("PLEX_MACHINE", "d04a0e63012183114bf601942b418b415b7f6258")
 PL_TITLE = E("PL_TITLE", "\U0001F50E Discover")
 
 
-def sync_one(tok, title, want):
-    """Make the listener's plain audio playlist TITLE hold exactly the ratingKeys WANT, in that order."""
+def sync_one(tok, title, want, keep=False):
+    """Make the listener's plain audio playlist TITLE hold exactly the ratingKeys WANT, in that order.
+    KEEP: a playlist that exists is never deleted (nor emptied below one item) when WANT is empty (F5: pins survive)."""
     pls = plex("/playlists", tok, playlistType="audio")["MediaContainer"].get("Metadata", [])
     pl = next((x for x in pls if x["title"] == title and not x.get("smart")), None)
     uri = lambda keys: f"server://{MACHINE}/com.plexapp.plugins.library/library/metadata/" + ",".join(keys)
@@ -565,8 +566,9 @@ def sync_one(tok, title, want):
     items = plex(f"/playlists/{pl['ratingKey']}/items", tok)["MediaContainer"].get("Metadata", [])
     have = {str(i["ratingKey"]): i["playlistItemID"] for i in items}
     if not want:
-        plex(f"/playlists/{pl['ratingKey']}", tok, "DELETE")
-        log(f"playlist: {title} deleted (nothing to show)")
+        if not keep:
+            plex(f"/playlists/{pl['ratingKey']}", tok, "DELETE")
+            log(f"playlist: {title} deleted (nothing to show)")
         return
     for k, iid in have.items():
         if k not in want:
@@ -591,12 +593,40 @@ def sync_one(tok, title, want):
 SEED_PL = "\U0001F3A7 Fans also like "
 
 
+PL_MAX = int(E("PL_MAX", "12"))  # most "Fans also like" playlists one listener keeps
+
+
+def user_playlists(tok, ui, want, per):
+    """One listener's playlists, updated in place (F5): PL_TITLE always stays; a "Fans also like SEED" playlist is
+    created for the PL_SEEDS strongest seeds of THIS listener and kept while the seed is still one of theirs; it is
+    retired only when the seed has truly left their likes/plays (or the PL_MAX cap pushes out the weakest)."""
+    sync_one(tok, PL_TITLE, want, keep=True)
+    if not PREVIEW:
+        return
+    order = [n for _, (n, _w) in seeds([tok]).items()]
+    top = [n for n in order if per.get(n)][:PL_SEEDS]
+    mine = [x for x in plex("/playlists", tok, playlistType="audio")["MediaContainer"].get("Metadata", [])
+            if x["title"].startswith(SEED_PL) and not x.get("smart")]
+    have = {x["title"][len(SEED_PL):]: x for x in mine}
+    keep = list(top)
+    for n in have:  # existing ones stay while the seed is still the listener's
+        if n not in keep and n in order:
+            keep.append(n)
+    keep = keep[:max(PL_MAX, len(top))]
+    for n in keep:
+        if per.get(n):
+            sync_one(tok, SEED_PL + n, per[n], keep=True)
+    for n, x in have.items():
+        if n not in keep:
+            plex(f"/playlists/{x['ratingKey']}", tok, "DELETE")
+            log(f"playlist[user {ui}]: {x['title']} retired (seed left the listener's likes/plays)")
+
+
 def sync_playlist():
-    """Listener's (USERS[0]) plain playlists: PL_TITLE = all visible/requested suggestions; "Fans also like SEED" for the
-    PL_SEEDS strongest seeds = the suggested artists that seed brought in (their preview songs, similarity order)."""
+    """Every user's own plain playlists (the tokens of PLEX_USERS = admin + all shared users): PL_TITLE = all
+    visible/requested suggestions; "Fans also like SEED" = the suggested artists a seed of THAT user brought in."""
     if "--apply" not in sys.argv or not USERS:
         return
-    tok = USERS[0]
     ph = jload("placeholders.json", {})
     want, per = [], {}
     for p in ph.values():
@@ -626,20 +656,17 @@ def sync_playlist():
             for sd in p.get("seeds", []):
                 per.setdefault(sd, []).extend(x for x in mine if x not in per.get(sd, []))
     jsave("placeholders.json", ph)
-    if PHSEC != MUSIC:
-        liked = plex(f"/library/sections/{MUSIC}/all", tok, type=10, sort="lastRatedAt:desc",
-                     **{"userRating>>": 7, "X-Plex-Container-Size": 1})["MediaContainer"].get("Metadata", [])
-        if liked:
-            want.append(str(liked[0]["ratingKey"]))
-    sync_one(tok, PL_TITLE, want)
-    if PREVIEW:
-        top = [n for _, (n, _w) in seeds().items() if per.get(n)][:PL_SEEDS]
-        for n in top:
-            sync_one(tok, SEED_PL + n, per[n])
-        for x in plex("/playlists", tok, playlistType="audio")["MediaContainer"].get("Metadata", []):
-            if x["title"].startswith(SEED_PL) and x["title"][len(SEED_PL):] not in top and not x.get("smart"):
-                plex(f"/playlists/{x['ratingKey']}", tok, "DELETE")
-                log(f"playlist: {x['title']} deleted (seed no longer strong)")
+    for ui, tok in enumerate(USERS):
+        try:
+            w = list(want)
+            if PHSEC != MUSIC:
+                liked = plex(f"/library/sections/{MUSIC}/all", tok, type=10, sort="lastRatedAt:desc",
+                             **{"userRating>>": 7, "X-Plex-Container-Size": 1})["MediaContainer"].get("Metadata", [])
+                if liked:
+                    w.append(str(liked[0]["ratingKey"]))
+            user_playlists(tok, ui, w, per)
+        except Exception as e:  # one listener's failure never stops the others
+            log(f"playlist: user {ui} failed this pass: {e}")
 
 
 def watch():

@@ -58,3 +58,6 @@ Code: for f in discover.py standin.py standin.sh run.sh userscript.sh in the Par
 3. Watch Park load (46 at 19:34) while the 20 suggestions fill (STANDIN_PAR 3, STANDIN_DAILY 120/day); lower STANDIN_PAR to 2 if Park chokes.
 4. Prove a real yt-dlp upgrade survives recreation when a newer release exists (or --force).
 5. Open design points: a like requests Deezer's most popular studio album, not necessarily the album of the liked song; stand-ins are not sonically analysed; the artist-level star exists in the API/Plex Web but not in Plexamp's menu per Dan's screenshots.
+
+## Correction 2026-12-19 20:48 (F4, plexamp-fix.md)
+Real disk: ~21 MB per suggestion artist (not 16 MB), ~400 MB for 20 (431 MB measured incl. a requested album's stand-ins). The 16 MB / 320 MB figures above are superseded.

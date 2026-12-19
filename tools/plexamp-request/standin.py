@@ -22,7 +22,10 @@ E = os.environ.get
 SLSKD, SKEY = E("SLSKD_URL", "http://127.0.0.1:5030"), E("SLSKD_KEY", "")
 AKEY = E("ACOUSTID_KEY", "")
 SLSKD_DL = E("SLSKD_DL", "/slskd/downloads")
-BUDGET, DAILY = int(E("STANDIN_BUDGET", "600")), int(E("STANDIN_DAILY", "80"))
+BUDGET, DAILY = int(E("STANDIN_BUDGET", "600")), int(E("STANDIN_DAILY", "300"))  # DAILY: songs a day of REQUESTED albums (full fills)
+# Preview songs (5 per suggested artist, max CAP_VISIBLE*5 live) never wait for the day cap (Dan 12-19: "I want it done quickly");
+# only safety limits: PV_PASS songs per pass, PV_DAILY songs a day (churn: replacements, new suggestions).
+PV_PASS, PV_DAILY = int(E("STANDIN_PV_PASS", "60")), int(E("STANDIN_PV_DAILY", "400"))
 FORCE_BAD = {int(x) for x in E("FORCE_YT_BAD", "").split(",") if x.strip().isdigit()}
 SLSK_WAIT = int(E("SLSK_WAIT", "1200"))  # s a queued Soulseek download may take before the next candidate
 APPLY = "--apply" in sys.argv
@@ -643,7 +646,7 @@ def select_preview(st, p):
     """Only PREVIEW songs of the album are fetched while it is a suggestion: Deezer's top tracks of it, in order
     (a disliked one is replaced by the next), else the first tracks."""
     n = dv.PREVIEW
-    live = [t for t in st["tracks"] if t["state"] != "cancelled"]
+    live = [t for t in st["tracks"] if t["state"] not in ("cancelled", "failed")]  # a song no source could supply is replaced by the next one
     order = []
     for title in p.get("pool") or []:
         m = next((t for t in live if title_ok(title, t["title"]) and t not in order), None)
@@ -665,7 +668,8 @@ PAR = int(E("STANDIN_PAR", "3"))  # songs of one album fetched at the same time 
 _LOCK = threading.Lock()
 
 
-def run_album(all_st, st, target_dir, test, daily, save):
+def run_album(all_st, st, target_dir, test, daily, save, cap=None):
+    cap = DAILY if cap is None else cap
     final = ("ok", "failed", "cancelled", "skipped")
 
     def locked_save():
@@ -673,7 +677,7 @@ def run_album(all_st, st, target_dir, test, daily, save):
             save()
 
     def one(t):
-        if left() < 60 or daily[0] >= DAILY:
+        if left() < 60 or daily[0] >= cap:
             return False
         before = (t["state"], json.dumps((t.get("slsk") or {}).get("cur"), sort_keys=True))
         try:
@@ -683,7 +687,7 @@ def run_album(all_st, st, target_dir, test, daily, save):
         locked_save()
         return (t["state"], json.dumps((t.get("slsk") or {}).get("cur"), sort_keys=True)) != before
 
-    while left() > 60 and daily[0] < DAILY:
+    while left() > 60 and daily[0] < cap:
         open_ = [t for t in st["tracks"] if t["state"] not in final]
         if not open_ or (not test and not album_dir_ok(st["artistMbid"])[0]):
             break
@@ -795,15 +799,20 @@ def pass_apply():
     # preview songs of the visible suggestions (a few top songs per suggested artist, never whole albums)
     DL[0] = None
     work_left = False
+    pv_map = all_st.setdefault("_daily_pv", {})
+    pv_day = pv_map.get(day, 0)
+    pv = [0]  # preview songs placed in this pass
+    pv_cap = min(PV_PASS, max(0, PV_DAILY - pv_day))
     for p in [q for q in ph.values() if q["state"] == "visible" and q.get("preview")]:
-        if left() < 90 or daily[0] >= DAILY:
+        if left() < 90 or pv[0] >= pv_cap:
             work_left = True
             break
         try:
             st = ensure_state(all_st, p)
             save()
             before = sum(1 for t in st["tracks"] if t["state"] == "ok")
-            run_album(all_st, st, p["dir"], False, daily, save)
+            run_album(all_st, st, p["dir"], False, pv, save, cap=pv_cap)
+            pv_map.clear(); pv_map[day] = pv_day + pv[0]
             after = sum(1 for t in st["tracks"] if t["state"] == "ok")
             if after > before:
                 dv.scan(os.path.relpath(p["dir"], dv.ROOT_HOST))
@@ -815,8 +824,8 @@ def pass_apply():
             work_left = True
     save()
     slsk_tidy()
-    idle = not req and not work_left and all(v.get("closed") or v.get("preview_only") for k, v in all_st.items() if k != "_daily") \
-        and all(v.get("closed") != "done" or not v.get("ratings") or v.get("carried") for k, v in all_st.items() if k != "_daily")
+    idle = not req and not work_left and all(v.get("closed") or v.get("preview_only") for k, v in all_st.items() if not k.startswith("_daily")) \
+        and all(v.get("closed") != "done" or not v.get("ratings") or v.get("carried") for k, v in all_st.items() if not k.startswith("_daily"))
     marker = os.path.join(dv.STATE, "standin.idle")
     if idle:
         open(marker, "w").close()
