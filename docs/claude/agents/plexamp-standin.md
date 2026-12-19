@@ -94,6 +94,37 @@ Session decision: YouTube primary, Soulseek fallback per track.
   651 MB left (Lidarr ETA 9.7 days), MP3 grab still without metadata, album 48145 0/10 files -> placeholder still
   requested, stand-ins live, playlist order unchanged (as checked 13:51). No bug found, nothing deployed in this
   step. Park /tmp helpers (lidq.py, lidrel.py, pawait.sh) removed.
+- 15:31 NEXT STEP (session): prove the 13:48 ratingKey-at-like fix end to end with one more album, the Tracy way:
+  (a) key stored at the like, (b) request + stand-ins in the liker's playlist in album order, (c) one stand-in rating
+  per account + fast grab via interactive search if Lidarr queues, (d) import -> placeholder/Plex items gone, ratings
+  carried with NO backfill, playlist drops stand-ins, (e) test ratings cleared + read back. Time box 60 min (16:31).
+  This like is the third request today (daily.json 2 -> 3 = CAP_DAILY): a real like by Eric later today waits for
+  tomorrow (logged "daily cap 3 reached").
+- 15:3x candidates absent from Lidarr and Plex, `pick` + Prowlarr: KT Tunstall (32 seeders but 498 MB / 27 at 324
+  MB), Sara Bareilles (14), Lumineers Cleopatra (38, 103 MB, deluxe), Hozier (96, 177 MB, deluxe), Bon Iver / i,i
+  (131 seeders, 109 MB MP3-320 on 1337x/KAT/SkTorrent) -> Bon Iver.
+- 15:34:57 `run.sh build 'Bon Iver'` under the watcher's flock 9 -> placeholder i,i (albumMbid
+  e53d381a-3b37-4154-9a6e-7d343b3e182e), scan, Plex track 1070300. 15:35:12 admin rating 10 (200, read back 10).
+  15:36 placeholders.json: state visible, no ratingKey (same start as Tracy Chapman: liked before any playlist sync).
+- 15:40:38 watch: "Bon Iver liked -> artist added id 900"; placeholders.json at 15:40:51: state requested,
+  ratingKey "1070300" (a: PASS - Tracy Chapman had none at this point), daily.json 3. 15:41:02 playlist +1 (the
+  "Downloading i,i..." track entered Eric's 🔎 Discover 1069793 - Tracy never did).
+- 15:45:03-15:48:22 stand-in pass: release 816a1255-9415-4b3c-88de-c57caec25b29, 13/13 from YouTube, AcoustID match;
+  Plex album 1070299, Downloading 1070300 idx 1, stand-ins 1070309 (Yi, idx 2) onward in album order. 15:45:16 watch
+  "artist 900 + album 48162 monitored, album search started"; Lidarr's own search grabbed at 15:45:25 (222 MB, ETA 9
+  min; no interactive grab needed). 15:45:32 playlist +1 (most likely the first stand-in Yi, which Plex had picked up
+  by then; not read at that moment).
+- 15:48:26 test ratings: admin 8 on iMi stand-in 1070310, Eric 6 on We stand-in 1070311 (200, read back).
+- 15:48:23 Lidarr downloadImported (13/13 files; grab -> import 3 min). 15:50 stand-in pass collected the ratings
+  itself: standin.json {'We': {'0': 6.0}, 'iMi': {'1': 8.0}} - NO backfill. 15:50:21 watch "remove: Bon Iver (album
+  imported)", folder gone; 15:50:23 playlist -2. The import came before the 15:50 sync, so the full stand-in list
+  never reached the playlist (stand-ins went live 15:48:22, one second before the import); stand-in ordering in
+  the playlist stays proven by Pistol Annies (same code once the key is set).
+- 15:55:06 "carried 2 stand-in ratings onto the imported album"; standin.json closed done, carried "2 ratings onto
+  1070318". 15:55:54: stand-in items 1070299/1070300/1070309/1070310/1070311/1070317 404; real album 1070318 (13
+  tracks): admin iMi 1070320 = 8, Eric We 1070321 = 6; playlist 18 items, no Bon Iver item, Pistol Annies block in
+  order. 15:56:03 both test ratings cleared, read back none (e: PASS). Park /tmp helpers removed. No bug found,
+  nothing deployed. Step done at 15:56 (inside the 60-min box).
 
 ## Findings
 - YouTube from Park: every yt-dlp client fails over IPv6 with "Sign in to confirm you're not a bot"; over IPv4 (the
@@ -170,6 +201,9 @@ Session decision: YouTube primary, Soulseek fallback per track.
   929EA4936B10441E49FFE611B4B00626DF8E9DB6), stuck without metadata. Undo: remove that item from Lidarr's queue
   (Activity, remove from client) - not done by me (no deletes in Lidarr). The FLAC grab is Lidarr's own.
 - Repo `tools/plexamp-request/tests/lidrel.py`: `V=1` prints hash, leechers, rejections (14:01).
+- Lidarr data: artist 900 Bon Iver added by the test like (15:40), album 48162 i,i grabbed by Lidarr itself and
+  imported (Plex album 1070318). Third request today (daily cap 3 reached for 2026-12-19). Undo if wanted: Lidarr
+  DELETE /artist/900 - not done. Repo `tests/lidhas.py` (artist-in-Lidarr check, new).
 - Plex: test ratings admin 8 / Eric 6 carried onto 1070158 / 1070157 and cleared again at 13:51 (nothing left).
   standin.json a738bdf1 got the two ratings by a one-off backfill (backup `state/standin.json.bak-backfill`; the
   entry is closed, nothing to undo). `state/g-after3.txt` (hashes).
@@ -188,14 +222,14 @@ Session decision: YouTube primary, Soulseek fallback per track.
 | d import -> placeholder + stand-ins removed | PASS (Tracy Chapman) | 13:39:23 grab (70 seeders), 13:41:33 imported; 13:46:01 watch "remove: Tracy Chapman (album imported)", folder gone, Plex 1070080/81/94-123 404 by 13:51 |
 | d rating on stand-in carried to real track | PASS after fix | 13:50:10 "carried 2 stand-in ratings"; real 1070158 admin 8, 1070157 Eric 6; cleared 13:51. Ratings were collected by a one-off backfill because of the ratingKey bug (fixed 13:48) |
 | d playlist after import | PASS | 13:51 playlist 18 items, no Tracy item, Pistol Annies Downloading + 10 stand-ins in album order. Tracy was never in it (same bug) |
+| d ratingKey-at-like fix end to end (Bon Iver) | PASS | 15:35:12 like; 15:40:38 request with ratingKey 1070300 stored; 15:41:02 request in playlist; 15:50 ratings collected by the pass itself (no backfill); 15:50:21 removed after import; 15:55:06 carried 2 ratings (admin iMi 8, Eric We 6 on real 1070320/1070321), cleared 15:56; stand-ins 404 |
 | e dislike -> drop + blocklist | PASS | 12:45 removed, blocklist ["Lee Ann Womack"] (reset to [] after), playlist -1, Plex item 404 at 12:5x; requested-state dislike predicate tested read-only 13:05 |
 | f survives Park restart (config) | PASS (config only, no restart) | */5 cron in customSchedule.cron + schedule.json; slskd RestartPolicy unless-stopped, line 19 in unraid-autostart, my-slskd.xml; images :1 :2 on disk; slskd config 600 on the array |
 | g nothing else changed | PASS | gsnap 25 hashes (Lidarr config endpoints, Plex prefs/sections/sharing, cue config/env/template, lidarr config.xml) before 12:22 == after 12:5x == after 13:17; 13:57: 24/25 same, `/rootfolder` moved with its freeSpace (the import), settings fields normal |
 
 ## Next
-- The ratingKey fix ran live only in the tick path (13:55, no request open) and in the stubbed unit test. The next
-  real like (Eric's, from the playlist) shows it end to end: watch stores the key at the like, the stand-ins join the
-  playlist, ratings collected without a backfill.
+- The ratingKey fix is proven end to end (Bon Iver, 15:35-15:56). Not seen: a full stand-in list in the playlist for
+  a request liked before any sync (the import came first); the code path is the Pistol Annies one.
 - Pistol Annies: two torrents in Lidarr's queue, both nearly dead (FLAC 09F94A07..., 5 MB in 3.5 h; MP3-320 929EA493...,
   my 14:02 grab, no metadata). Once either imports, the same chain runs for it (below). The session decides whether
   the stuck MP3 grab gets removed from Lidarr's queue (a delete I was not allowed to make).
