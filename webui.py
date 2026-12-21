@@ -29,6 +29,7 @@ Runs on its own daemon thread; stop_event + server.shutdown() ends it.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import os
@@ -2230,10 +2231,50 @@ def _origin_matches(source: str, hosts) -> bool:
     return False
 
 
+# Host names no outside DNS can answer for: names on the LAN or the tailnet.
+_LOCAL_HOST_SUFFIXES = (".local", ".lan", ".home", ".home.arpa", ".internal",
+                        ".localdomain", ".localhost", ".ts.net")
+
+
+def _host_allowed(host_header: Optional[str], extra=()) -> bool:
+    """May a request that names this Host get the page token or POST?
+
+    DNS rebinding: a web page on evil.example turns its own name to this
+    server's LAN address. The browser then counts this server as evil.example
+    -- the same origin -- so that page could read GET /api/token (or the page
+    with the token in it) and send POSTs whose Origin matches their Host, and
+    both checks of _post_refusal passed. Such a request always names the
+    attacker's public domain in Host. Allowed: an IP address, a single-label
+    name ('park', 'localhost'), a LAN or tailnet name (_LOCAL_HOST_SUFFIXES),
+    and the names in WEBUI_ALLOWED_HOSTS (comma-separated: a reverse proxy
+    that passes its public name). No Host at all is no browser."""
+    h = (host_header or "").split(",")[0].strip()
+    if not h:
+        return True
+    try:
+        name = (urlparse("//" + h).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+    if not name:
+        return False
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        pass
+    if "." not in name or name.endswith(_LOCAL_HOST_SUFFIXES):
+        return True
+    return name in {str(x).strip().lower().rstrip(".") for x in extra
+                    if str(x).strip()}
+
+
 def make_handler(store, actions: HeldActions):
     # One token per process. The page is served with it and sends it back on
     # every POST (see the fetch wrapper at the top of _PAGE's script).
     token = secrets.token_urlsafe(32)
+    allowed_hosts = [x for x in os.environ.get(
+        "WEBUI_ALLOWED_HOSTS", "").split(",") if x.strip()]
+    refused_hosts: set = set()
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "cue_pipeline-webui"
@@ -2283,6 +2324,8 @@ def make_handler(store, actions: HeldActions):
             No origin at all plus the right token is a script (curl with the
             token from GET /api/token): allowed, like any LAN client.
             """
+            if not self._host_ok():
+                return "host"
             src = (self.headers.get("Origin") or "").strip()
             if not src or src == "null":
                 src = (self.headers.get("Referer") or "").strip()
@@ -2296,8 +2339,30 @@ def make_handler(store, actions: HeldActions):
                 return "token"
             return None
 
+        def _host_ok(self) -> bool:
+            host = self.headers.get("Host")
+            if _host_allowed(host, allowed_hosts):
+                return True
+            if host not in refused_hosts:
+                refused_hosts.add(host)
+                logger.warning(
+                    "webui: refused a request for host %r -- not an IP "
+                    "address or a LAN name (DNS rebinding guard); a name of "
+                    "your own goes in WEBUI_ALLOWED_HOSTS", host)
+            return False
+
         def do_GET(self):  # noqa: N802
             path = urlparse(self.path).path
+            # Every GET: a rebound page could read the log, the library
+            # listing and the audio streams as well as the token.
+            if not self._host_ok():
+                self._send(403, (
+                    "refused: this page was asked for under the name %r, "
+                    "which is not an IP address or a LAN name. Add the name "
+                    "to WEBUI_ALLOWED_HOSTS to use it." % self.headers.get(
+                        "Host")).encode("utf-8"),
+                    "text/plain; charset=utf-8", {"X-CUE-Refused": "host"})
+                return
             if path in ("/", "/index.html"):
                 page = _PAGE.replace("__LIDARR_URL__", _lidarr_web_url(
                     actions, self.headers.get("Host", ""))).replace(
@@ -2601,13 +2666,15 @@ def make_handler(store, actions: HeldActions):
                     if not chunk:
                         break
                     left -= len(chunk)
-                (logger.warning if why == "origin" else logger.info)(
+                (logger.warning if why in ("origin", "host") else logger.info)(
                     "webui: refused POST %s (%s; Origin=%r Referer=%r Host=%r)",
                     path, why, self.headers.get("Origin"),
                     self.headers.get("Referer"), self.headers.get("Host"))
                 self._json(403, {"ok": False, "message": (
                     "refused: this request came from another site"
                     if why == "origin" else
+                    "refused: unknown host name (WEBUI_ALLOWED_HOSTS)"
+                    if why == "host" else
                     "refused: missing or stale page token -- reload the page")},
                     {"X-CUE-Refused": why})
                 return
