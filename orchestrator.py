@@ -15585,6 +15585,12 @@ class Orchestrator:
                 elif artn not in tnorm:
                     continue
             info = self._discography_info(title)
+            # The album's name must be in the title proper, not in the
+            # tracker's genre tag in front of it: '(Blues) [CD] Lowell Fulson
+            # - Reconsider Baby' "named" the gap 'San Francisco Blues' by its
+            # '(Blues)' tag and was grabbed for it four times.
+            tident = set(self._norm_title(
+                self._GENRE_PREFIX_RE.sub("", title)).split())
             # Best single missing-album match.
             best_ratio, best_match = 0.0, None
             for specific, t, exp, aid in m_norm:
@@ -15606,7 +15612,7 @@ class Orchestrator:
                              if len(w) >= 2
                              and w not in self._TITLE_STOPWORDS
                              and w not in artn.split()}
-                if alb_ident and not (alb_ident & set(tnorm.split())):
+                if alb_ident and not (alb_ident & tident):
                     continue
                 if ratio > best_ratio:
                     best_ratio, best_match = ratio, (t, exp, aid)
