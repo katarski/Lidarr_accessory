@@ -6,9 +6,11 @@ the owned 'Breathe' without knowing 'Breathe In' is an album of its own."""
 import io
 import json
 import os
+import socket
 import sys
 import tempfile
 import unittest
+import urllib.error
 from types import SimpleNamespace
 from unittest import mock
 
@@ -56,6 +58,32 @@ class Client(unittest.TestCase):
             self.assertIsNone(w.titles("a"))
             self.assertIsNone(w.titles("b"))          # over the hourly cap
         self.assertFalse(os.path.exists(self.cache))
+
+    def test_a_searxng_that_is_not_there_costs_nothing(self):
+        w = W.WebSearch("http://SearXNG:8080", self.cache, min_interval=0,
+                        max_per_hour=2)
+        gone = urllib.error.URLError(socket.gaierror(-2, "Name or service not known"))
+        with mock.patch.object(W.urllib.request, "urlopen", side_effect=gone) as op, \
+                self.assertLogs("websearch", "WARNING") as log:
+            for q in "abcde":
+                self.assertIsNone(w.titles(q))
+        self.assertEqual(op.call_count, 1)            # not asked again at once
+        self.assertEqual(len(log.output), 1)
+        w._down_until = 0.0                           # ten minutes later
+        with mock.patch.object(W.urllib.request, "urlopen",
+                               side_effect=lambda *a, **k: answer(PAGE)) as op:
+            self.assertEqual(len(w.titles("a")), 2)
+            self.assertEqual(len(w.titles("b")), 2)   # the cap was not spent
+        self.assertEqual(op.call_count, 2)
+
+    def test_a_search_that_failed_there_still_counts(self):
+        w = W.WebSearch("http://SearXNG:8080", self.cache, min_interval=0,
+                        max_per_hour=2)
+        busy = urllib.error.HTTPError("http://SearXNG:8080", 429, "Too many", {}, None)
+        with mock.patch.object(W.urllib.request, "urlopen", side_effect=busy) as op:
+            for q in "abcde":
+                self.assertIsNone(w.titles(q))
+        self.assertEqual(op.call_count, 2)
 
 
 class Evidence(unittest.TestCase):

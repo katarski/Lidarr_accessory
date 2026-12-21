@@ -8,6 +8,12 @@ hard they answer 429s and captchas and suspend themselves. So every query is
 spaced (`min_interval`), capped per hour, and its answer kept on disk for a
 month; a blocked or failed search returns None and is never stored -- "could
 not search" is not "nothing found".
+
+A SearXNG that was not reached at all was not searched either: nothing is
+charged for it and nobody waits for a turn. After it was recreated on 20 Dec
+2026 it was off the network until the next deploy, and 378 questions were
+each spaced and counted, so the hourly cap was spent on searches that never
+left the container.
 """
 
 from __future__ import annotations
@@ -15,8 +21,10 @@ from __future__ import annotations
 import json
 import logging
 import os
+import socket
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import List, Optional
@@ -24,7 +32,18 @@ from typing import List, Optional
 logger = logging.getLogger(__name__)
 
 
+def _not_reached(exc: Exception) -> bool:
+    """True when the request never got to SearXNG (no such host, refused)."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return False
+    return isinstance(getattr(exc, "reason", exc),
+                      (socket.gaierror, ConnectionRefusedError))
+
+
 class WebSearch:
+    # Not asked again for this long after it could not be reached.
+    UNREACHED_WAIT = 600.0
+
     def __init__(self, base_url: str, cache_file: Optional[str] = None,
                  min_interval: float = 20.0, max_per_hour: int = 30,
                  timeout: float = 25.0, max_age_days: float = 30.0) -> None:
@@ -37,6 +56,8 @@ class WebSearch:
         self._lock = threading.Lock()
         self._last = 0.0
         self._recent: List[float] = []
+        self._down_until = 0.0
+        self._down = False
         self._cache: dict = {}
         if cache_file:
             try:
@@ -59,6 +80,8 @@ class WebSearch:
             return list(hit.get("titles") or [])[:limit]
         with self._lock:
             now = time.time()
+            if now < self._down_until:
+                return None
             self._recent = [t for t in self._recent if now - t < 3600]
             if len(self._recent) >= self.max_per_hour:
                 logger.info("web search: %d searches this hour -- %r waits",
@@ -67,8 +90,8 @@ class WebSearch:
             wait = self._last + self.min_interval - now
             if wait > 0:
                 time.sleep(wait)
-            self._last = time.time()
-            self._recent.append(self._last)
+            at = self._last = time.time()
+            self._recent.append(at)
         url = "%s/search?%s" % (self.base_url, urllib.parse.urlencode(
             {"q": query, "format": "json"}))
         try:
@@ -76,8 +99,23 @@ class WebSearch:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8", "replace"))
         except Exception as exc:  # noqa: BLE001
+            if _not_reached(exc):
+                with self._lock:
+                    if at in self._recent:
+                        self._recent.remove(at)
+                    self._down_until = time.time() + self.UNREACHED_WAIT
+                    first, self._down = not self._down, True
+                logger.log(
+                    logging.WARNING if first else logging.DEBUG,
+                    "web search: %s cannot be reached (%s) -- is it on the "
+                    "searxng_link network? Tried again every %d min",
+                    self.base_url, exc, self.UNREACHED_WAIT // 60)
+                return None
             logger.info("web search %r failed: %s", query[:60], exc)
             return None
+        if self._down:
+            self._down = False
+            logger.info("web search: %s answers again", self.base_url)
         results = data.get("results") or []
         if not results:
             # Engines blocked or suspended is not "the web has nothing".
