@@ -2418,6 +2418,8 @@ class Orchestrator:
         if not (artist_name and album_name):
             return False
         n = len(audios)
+        # The files a superset/partial import sends (exact sends all of them).
+        sent: List[Path] = []
         tol = max(0, int(self.cfg.force_import_max_missing_percent))
         # Partial-import coverage floor: the download must cover at least this
         # % of a release to import its matching tracks. When partial import is
@@ -2541,19 +2543,32 @@ class Orchestrator:
             else:
                 # superset / partial: keep Lidarr's own per-file title matches
                 # (so gaps/extras don't misalign), force the release id, drop
-                # files that don't map to a track.
+                # files that don't map to a track OF THIS RELEASE.
+                rel_rows = self.lidarr.list_tracks_for_release(
+                    album_id, target_rid) or rel_rows
                 importable = []
                 matched_track_ids = set()
+                strangers = 0
                 for c in cands:
-                    tids = [t["id"] for t in (c.get("tracks") or []) if t.get("id")]
+                    tids = self._tracks_on_release(c, album_id, rel_rows,
+                                                   matched_track_ids)
                     if not tids:
+                        strangers += bool(c.get("tracks"))
                         continue
                     item = dict(c)
                     item["artist"] = arec
                     item["album"] = alb
                     item["albumRelease"] = {"id": target_rid}
+                    item["tracks"] = [{"id": i} for i in tids]
                     importable.append(item)
                     matched_track_ids.update(tids)
+                if strangers:
+                    logger.info(
+                        "Force-import (%s): %d of %d file(s) are matched by "
+                        "Lidarr to songs that are not on release %s of %s / %s "
+                        "-- not sent.", mode, strangers, n, target_rid,
+                        artist_name, album_name)
+                sent = self._submitted_paths(folder, lidarr_path, importable)
                 if mode == "superset":
                     # Only proceed if the download covers EVERY release track.
                     if len(matched_track_ids) < T:
@@ -2590,6 +2605,7 @@ class Orchestrator:
                         cmd = self.lidarr.manual_import_positional(
                             cands, disc_tracks, album_id, target_rid, aid,
                         )
+                        sent = self._submitted_paths(folder, lidarr_path, cands)
                     else:
                         logger.info(
                             "Force-import (partial): only %d/%d files matched a "
@@ -2620,6 +2636,19 @@ class Orchestrator:
             if locals().get("flipped"):
                 self._force_abort(album_id, locals().get("prev_rid"), True)
             return False
+
+        # "Manually imported 12 files" is also what Lidarr answers when it
+        # filed none of them (each one "destination already exists" in its own
+        # log). It MOVES what it files, so a sent file still here did not land.
+        # Read as success, `Jagged Little Pill (2025 MFSL SACD DSF)` was sent
+        # again every pass: 41 times on 21 Dec, `Candi Staton / Life Happens` 9.
+        unlanded = [p for p in sent if p.exists()]
+        if sent and len(unlanded) == len(sent):
+            logger.warning(
+                "Force-import (%s): Lidarr reported success for %s / %s but "
+                "none of the %d file(s) left the source -- nothing was filed.",
+                mode, artist_name, album_name, len(sent))
+            return self._force_abort(album_id, prev_rid, flipped)
 
         # Import landed. In superset mode Lidarr moved the matched tracks out
         # but EXTRA files remain -- relocate them into the library album
@@ -2659,6 +2688,14 @@ class Orchestrator:
                 "Force-import (exact): %d file(s) of %s / %s were not imported "
                 "-- leaving the source in place.", len(remaining), artist_name,
                 album_name)
+            ok_to_delete = False
+        elif unlanded:
+            # Superset, but songs of the release itself did not land: they are
+            # no extras to be put beside the album.
+            logger.warning(
+                "Force-import (superset): Lidarr did not file %d of the %d "
+                "file(s) sent for %s / %s -- leaving the source in place.",
+                len(unlanded), len(sent), artist_name, album_name)
             ok_to_delete = False
         elif remaining:
             album_dir, _existing = self._find_album_on_disk(artist_name, album_name)
@@ -2774,6 +2811,39 @@ class Orchestrator:
                         "import", who, album_id, prev, rid)
             return None
         return rid, rows, prev
+
+    @staticmethod
+    def _tracks_on_release(cand: Dict[str, Any], album_id: int,
+                           rel_rows: Sequence[Dict[str, Any]],
+                           taken: set) -> List[int]:
+        """The track ids of release `rel_rows` that a manual-import candidate
+        stands for. Lidarr maps a file to a song of ANY album or release it
+        knows, and files it on whatever track ids it is sent: 12 songs of
+        Alanis Morissette's 1995 album were sent as the 2019 cast recording
+        with the 1995 album's track ids, and landed in the cast recording's
+        folder under the 1995 numbers. A match on another release of the same
+        album is carried over by recording, else by its whole title, when
+        exactly one free track bears it; a match on another album is not this
+        album's song."""
+        tracks = [t for t in (cand.get("tracks") or []) if t.get("id")]
+        on = {t.get("id") for t in rel_rows}
+        if tracks and all(t["id"] in on for t in tracks):
+            return [t["id"] for t in tracks]
+        if (cand.get("album") or {}).get("id") != album_id:
+            return []
+        out: List[int] = []
+        for t in tracks:
+            free = [r for r in rel_rows if r.get("id")
+                    and r["id"] not in taken and r["id"] not in out]
+            rec, key = t.get("foreignRecordingId"), _match_key(t.get("title") or "")
+            fits = ([r["id"] for r in free
+                     if rec and r.get("foreignRecordingId") == rec]
+                    or [r["id"] for r in free
+                        if key and _match_key(r.get("title") or "") == key])
+            if len(fits) != 1:
+                return []
+            out.append(fits[0])
+        return out
 
     def _release_switch_safe(self, full: Dict[str, Any], album_id: int,
                              target_rid, rel_rows: List[Dict[str, Any]]) -> bool:
@@ -5086,6 +5156,7 @@ class Orchestrator:
                          artist_name, exc)
             return None
         cands: List[Tuple[Dict[str, Any], int, int]] = []
+        whole: List[Tuple[Dict[str, Any], int, int]] = []
         for a in albums:
             if not a.get("monitored"):
                 continue
@@ -5095,6 +5166,7 @@ class Orchestrator:
             if total <= 0:
                 continue
             if gap_only and have >= total:
+                whole.append((a, total, have))
                 continue
             cands.append((a, total, have))
         if not cands:
@@ -5136,6 +5208,29 @@ class Orchestrator:
         min_cov = max(1, int(
             getattr(self.cfg, "content_identify_min_coverage", 60)))
         results: List[Tuple[int, float, Dict[str, Any]]] = []
+
+        def _songs_matched(a) -> int:
+            """How many of the download's songs album `a` carries."""
+            matched = 0
+            for tkeys in self._album_candidate_title_sets(a, n):
+                free = dict.fromkeys(tkeys, True)
+                m = 0
+                for k in keys:
+                    best_tk, best_score = None, 0.0
+                    for tk, ok in free.items():
+                        if not ok:
+                            continue
+                        s = difflib.SequenceMatcher(None, k, tk).ratio()
+                        if s > best_score:
+                            best_tk, best_score = tk, s
+                    if best_tk is not None and best_score >= floor:
+                        free[best_tk] = False
+                        m += 1
+                matched = max(matched, m)
+                if m == len(keys):
+                    break
+            return matched
+
         if len(keys) >= 2:
             # Rival window: once some album matches EVERY titled file, probe a
             # few more candidates so an equally-perfect rival (e.g. the live
@@ -5149,24 +5244,7 @@ class Orchestrator:
                     probes_after_perfect += 1
                     if probes_after_perfect > 8:
                         break
-                matched = 0
-                for tkeys in self._album_candidate_title_sets(a, n):
-                    free = dict.fromkeys(tkeys, True)
-                    m = 0
-                    for k in keys:
-                        best_tk, best_score = None, 0.0
-                        for tk, ok in free.items():
-                            if not ok:
-                                continue
-                            s = difflib.SequenceMatcher(None, k, tk).ratio()
-                            if s > best_score:
-                                best_tk, best_score = tk, s
-                        if best_tk is not None and best_score >= floor:
-                            free[best_tk] = False
-                            m += 1
-                    matched = max(matched, m)
-                    if m == len(keys):
-                        break
+                matched = _songs_matched(a)
                 if not matched:
                     continue
                 cov = 100.0 * matched / len(keys)
@@ -5252,6 +5330,35 @@ class Orchestrator:
                 folder.name, winner.get("title"),
                 "/".join(sorted(src_noise - alb_words)))
             return None
+
+        # A gap is only the answer when no album Lidarr already holds complete
+        # explains the folder as well. Looking at the gaps alone, `Alanis
+        # Morissette - Jagged Little Pill (2025 MFSL SACD DSF)` was the 2019
+        # Broadway cast recording (18/23, the same song titles) and never the
+        # 1995 album it is (30/30): 8 of its tracks now carry the wrong songs.
+        mine = next((r[0] for r in results if r[2] is winner), 0)
+        if whole and mine:
+            def _words(a) -> set:
+                return set(_match_key(a.get("title") or "").split())
+
+            ours = _words(winner)
+            named = bool(ours) and ours <= hint_words
+            whole.sort(key=_order)
+            for a, _total, _have in whole[:12]:
+                tw = _words(a)
+                a_named = bool(tw) and tw <= hint_words
+                if named and (not a_named or tw < ours):
+                    continue              # the folder's name says the gap
+                theirs = _songs_matched(a)
+                if theirs >= mine or (theirs == mine - 1 and theirs >= 2
+                                      and a_named and not named):
+                    logger.info(
+                        "content-identify: %s fits the gap %r (%d/%d titles), "
+                        "but as well %r (%d/%d), which the library holds "
+                        "complete -- not taken for the gap.", folder.name,
+                        winner.get("title"), mine, len(keys), a.get("title"),
+                        theirs, len(keys))
+                    return None
 
         logger.info(
             "content-identify: %s -> %s / %r via %s",
