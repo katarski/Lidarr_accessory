@@ -1804,6 +1804,10 @@ class LidarrClient:
                 pageSize=1000,
                 includeUnknownArtistItems="true",
             )
+        except LidarrUnavailable as exc:
+            # The outage was logged once when the breaker opened.
+            logger.debug("queue list fetch failed: %s", exc)
+            return []
         except Exception as exc:
             logger.warning("queue list fetch failed: %s", exc)
             return []
@@ -2186,6 +2190,12 @@ class LidarrClient:
         """Return every album Lidarr has under this artist."""
         try:
             return self._get("/api/v1/album", artistId=artist_id) or []
+        except LidarrUnavailable as exc:
+            # The outage was logged once when the breaker opened (_went_down);
+            # a walk over every artist meanwhile wrote this line per artist --
+            # 1,302 times in one library audit pass on 2026-12-20.
+            logger.debug("list_albums_for_artist(%s) failed: %s", artist_id, exc)
+            return []
         except Exception as exc:
             logger.warning("list_albums_for_artist(%s) failed: %s", artist_id, exc)
             return []
@@ -2200,6 +2210,9 @@ class LidarrClient:
         """
         try:
             return self._get("/api/v1/album") or []
+        except LidarrUnavailable as exc:
+            logger.debug("list_all_albums failed: %s", exc)
+            return []
         except Exception as exc:
             logger.warning("list_all_albums failed: %s", exc)
             return []
