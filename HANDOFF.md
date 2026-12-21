@@ -44,7 +44,14 @@ base is missing and prints the `docker tag` that recreates it) with the repo's `
 still a dataclass, generates the run command from the flash template
 (`tools/tpl2run.py`), and `tools/mkrun.py` refuses unless it has exactly 6
 mounts, 52 env vars, HA_URL/HA_TOKEN/LLM_* present and the image last. Only
-then is the container replaced. Live now: **`guard-20261109-grabhygiene`**
+then is the container replaced. Live now: **`guard-20261221-bughunt`**
+(a2d1074, deployed 21 Dec 23:15; image c11e25b753f1; rollback: the image `guard-20261109-grabhygiene`,
+97608718a1c3, also `cue_pipeline:base`). The bug hunt of 21 Dec (docs/claude/agents/cue-bughunt.md, cue-test.md): releases
+the pipeline or Lidarr rejected are remembered in `/config/rejected_releases.json` for 365 days and not grabbed again (to
+allow one again, delete its entry there; unblocking it in Lidarr alone is not enough), a genre tag does not name an album,
+a harvest import command Lidarr no longer holds is settled, the cue parser reads unquoted FILE lines and skips data
+tracks, the WebUI refuses public host names (a custom name goes into `WEBUI_ALLOWED_HOSTS`), a Lidarr outage logs one
+warning. 786 tests. Before that: **`guard-20261109-grabhygiene`**
 (062858c + d5f1f30, deployed 9 Nov 11:41:16; image 97608718a1c3. `cue_pipeline:base`
 had been pruned: re-tagged from `latest` before the deploy). The owner, 9 Nov: 0 B
 torrents seeding, Seal's best-of downloading, Lidarr-forced torrents not forced.

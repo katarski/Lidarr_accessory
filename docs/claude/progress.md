@@ -2,6 +2,12 @@
 
 Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest first, unchanged. Commit ids are DANIEL's or the scratch clone's as each entry says.
 
+## 2026-12-21 23:15 Bug hunt deployed: guard-20261221-bughunt
+
+- cue-test phase 2: "deploy with notes". P2-1 fixed (an album whose whole name is a bracket, '(Untitled)', may open the release title) and P2-2 (the log says when every track is filed but the source files are still there): b6c7745. P2-4 documented in HANDOFF.md section 1.
+- Suite on Park 786/786. Merged as a2d1074, pushed, Park checkout synced, deployed 23:15: running, 0 restarts, WebUI 200. Rollback image guard-20261109-grabhygiene.
+- Next: watch the first live passes (errors, the three stuck harvest purges settled, the Macy Gray '2007 - Big' folder stays).
+
 ## 2026-12-21 22:30 Bug hunt done: 7 fixes on branch bughunt-20261221; session review passed; cue-test phase 2 running
 
 - cue-bughunt (agents/cue-bughunt.md): 6 commits on main in worktree ~/src/cue-bughunt (not pushed, not deployed). Suite on Park (:latest, quiet docker): 784 OK, the 749 old tests plus 35 new; each new test fails on the old code.
