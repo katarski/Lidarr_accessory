@@ -2,6 +2,24 @@
 
 Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest first, unchanged. Commit ids are DANIEL's or the scratch clone's as each entry says.
 
+## 2026-12-21 22:30 Bug hunt done: 7 fixes on branch bughunt-20261221; session review passed; cue-test phase 2 running
+
+- cue-bughunt (agents/cue-bughunt.md): 6 commits on main in worktree ~/src/cue-bughunt (not pushed, not deployed). Suite on Park (:latest, quiet docker): 784 OK, the 749 old tests plus 35 new; each new test fails on the old code.
+  - f7bf7ef B1/B1a/B3: release_memory.py (/config/rejected_releases.json) and Lidarr's "Release is blocklisted" flag are checked in both rankers. Wrong-grab removal goes through the one remover, and logs say "blocklisted" only when Lidarr's history shows its own grab.
+  - d84e542 B2: a genre tag no longer names the album in artist-scope search.
+  - 8b28cf8 F1: a command_status 404 now reads "gone", and the purge is judged by the files with the same proof as before.
+  - 9e99537 F4: unquoted FILE lines are read, quoted values are kept whole, and data tracks are skipped.
+  - 607ab2a W1: a WebUI Host allow-list against DNS rebinding (IP, single label, LAN/tailnet suffixes, WEBUI_ALLOWED_HOSTS). Dan's address http://192.168.1.200:8830 is an IP and stays allowed. No reverse proxy for cue runs on Park (checked: port 8830 only, bridge network).
+  - 64c6b56 L1: calls the outage breaker refuses log at debug.
+- The session read the full non-test diff (986 lines) line by line and found it sound:
+  - command_status has one caller (settle_pending_purges).
+  - grabbed_download exists in lidarr.py.
+  - _get raises HTTPError on a 404.
+  - btih/magnet helpers exist.
+- Not fixed (open): qBittorrent 404 on file priorities (24 in 72 h; finding the cause needs a POST login), qBittorrent login errors (VPN restarts), ManualImport never finishing (20), no album-name check in the per-album ranker, double album fetch in the audit, _heal_cue_file_reference/twin-cue delete still quoted-only.
+- Model note: the harness ran cue-bughunt as claude-opus-5-5 although "opus" was asked (Dan wanted Opus 5.6); its commits carry the 5.5 line.
+- Next: cue-test phase 2 (live read-only checks per fix), then deploy per HANDOFF section 1 (base image gone: re-tag from latest as on 9 Nov), watch the live pass, push.
+
 ## 2026-12-21 21:54 Bug hunt started (Dan: "find all bugs and fix")
 - Dan 21:5x: "Use opus 5.6 on extra to work on the cupe pipeline app - find all bugs and fix"; "Everything you do - dedicate
   agents to test". Agent cue-bughunt (Opus 5.6, effort xhigh, docs/claude/agents/cue-bughunt.md) reviews logs and code,
