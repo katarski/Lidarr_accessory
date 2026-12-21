@@ -2,6 +2,13 @@
 
 Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest first, unchanged. Commit ids are DANIEL's or the scratch clone's as each entry says.
 
+## 2026-12-21 21:54 Bug hunt started (Dan: "find all bugs and fix")
+- Dan 21:5x: "Use opus 5.6 on extra to work on the cupe pipeline app - find all bugs and fix"; "Everything you do - dedicate
+  agents to test". Agent cue-bughunt (Opus 5.6, effort xhigh, docs/claude/agents/cue-bughunt.md) reviews logs and code,
+  fixes on branch bughunt-20261221 in worktree ~/src/cue-bughunt, each fix with a unit test; no deploy (the session
+  reviews and deploys). Test agent cue-test (Sonnet 5.6, docs/claude/agents/cue-test.md) finds bugs independently (live
+  logs, GET-only checks, suite, edge-case probes), then verifies the branch. The owner's rule holds: only the pipeline fixes.
+
 ## 2026-12-19 16:22 Plex request verifier: pass with 5 findings, all fixed and live
 - verify-plexreq (16:0x): pass with findings (repo = Park, ticks clean, state/playlist consistent, 34 YouTube stand-ins all
   checked, side effects none). F1 test rating 10 left on Lemon Drop (1069991); F2 hand-added artists never cleaned; F3
