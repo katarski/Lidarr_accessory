@@ -11421,6 +11421,15 @@ class Orchestrator:
                                          .get("totalTrackCount") or 0)
                         except (TypeError, ValueError):
                             wanted = 0
+                        if 0 < files_in_lidarr < wanted:
+                            # The whole album, its disc folders included:
+                            # only the files at the top were counted, so
+                            # Safri Duo's 'Episode II' (10 there, 28 in two
+                            # disc folders, Lidarr 12 of 19) looked fine and
+                            # was never repaired.
+                            every = self._album_audio_everywhere(album_dir)
+                            if len(every) > len(audios):
+                                audios = every
                         if (files_in_lidarr > 0 and wanted
                                 and files_in_lidarr < wanted
                                 and len(audios) > files_in_lidarr):

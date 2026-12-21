@@ -64,6 +64,25 @@ class AuditRemembersWhatItDid(unittest.TestCase):
             _orch(root, state, touched, rows).audit_library_vs_lidarr()
             self.assertGreater(len(touched), n)
 
+    def test_disc_folders_count_as_the_albums_files(self):
+        # Safri Duo / Episode II: files at the top and in disc folders.
+        with tempfile.TemporaryDirectory() as tmp, \
+                tempfile.TemporaryDirectory() as state:
+            album = Path(tmp) / "Music" / "Artist" / "Album"
+            for n in ("01.flac", "CD 1/02.flac", "CD 2/01.flac",
+                      "CD 2/_superseded_by_lossless/01.mp3"):
+                (album / n).parent.mkdir(parents=True, exist_ok=True)
+                (album / n).write_bytes(b"x")
+            touched, rows, filed = [], [], []
+            o = _orch(Path(tmp) / "Music", state, touched, rows)
+            o._import_library_folder_by_tracknumber = (
+                lambda rec, aid, audios: filed.extend(
+                    str(p.relative_to(album)) for p in audios) or 77)
+            o.audit_library_vs_lidarr()
+            self.assertEqual(sorted(filed),
+                             ["01.flac", "CD 1/02.flac", "CD 2/01.flac"])
+            self.assertIn("3 file(s) on disk, Lidarr has 1 of 5", rows[-1][6])
+
 
 if __name__ == "__main__":
     unittest.main()
