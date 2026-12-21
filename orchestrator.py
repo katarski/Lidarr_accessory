@@ -16315,6 +16315,59 @@ class Orchestrator:
                 blocklisted.append(guid)
         return False
 
+    def _owned_twin(self, alb: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The complete album of this artist and title that already is this
+        EMPTY album's record, song for song, or None.
+
+        MusicBrainz lists some records twice. Jane Monheit's 'Never Never
+        Land' is there from 2000 (10/10) and from 2002 (0/10) with the same
+        ten recordings, so the empty one was searched and grabbed every 12
+        hours and each time dropped by the auto-deselect as owned. Arielle
+        Dombasle's 'Empire' was downloaded whole again: both albums are the
+        same folder, and Lidarr has every file there already."""
+        aid = int(alb.get("id") or 0)
+        art = alb.get("artistId") or (alb.get("artist") or {}).get("id")
+        key = _match_key(alb.get("title") or "")
+        if not (aid and art and key) or _album_track_file_count(alb):
+            return None
+        if key not in [_match_key(t) for t in
+                       self._artist_album_titles(art, exclude=aid)]:
+            return None
+
+        def secs(t) -> float:
+            return float(t.get("duration") or 0) / 1000.0
+
+        def same_song(t, o) -> bool:
+            rec = t.get("foreignRecordingId")
+            if rec and rec == o.get("foreignRecordingId"):
+                return True
+            x, y = _match_key(t.get("title")), _match_key(o.get("title"))
+            return bool(x and y and secs(t) and secs(o)
+                        and abs(secs(t) - secs(o)) <= 5.0
+                        and difflib.SequenceMatcher(None, x, y).ratio() >= 0.85)
+
+        mine = None
+        for o in self.lidarr.list_albums_for_artist(int(art)) or []:
+            total = int((o.get("statistics") or {}).get("totalTrackCount") or 0)
+            if (int(o.get("id") or 0) == aid or not total
+                    or _match_key(o.get("title") or "") != key
+                    or _album_track_file_count(o) < total):
+                continue
+            if mine is None:
+                mine = self.lidarr.list_tracks_for_album(aid) or []
+                if not mine:
+                    return None
+            left = [t for t in self.lidarr.list_tracks_for_album(
+                int(o["id"])) or [] if t.get("hasFile")]
+            for t in mine:
+                hit = next((x for x in left if same_song(t, x)), None)
+                if hit is None:
+                    break
+                left.remove(hit)
+            else:
+                return o
+        return None
+
     def interactive_search_pass(self, qbt=None, stop=None) -> int:
         """
         One pass of backlog #10: for monitored albums missing for longer than
@@ -16446,7 +16499,26 @@ class Orchestrator:
         # rotates instead of hammering the indexers.
         eligible.sort(key=lambda t: float(t[1].get("last_attempt") or 0))
         cap = max(1, int(cfg.interactive_search_max_albums_per_pass))
-        picked_albums = eligible[:cap]
+        picked_albums = []
+        for alb, st, aid in eligible[:cap]:
+            try:
+                twin = self._owned_twin(alb)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("interactive search: twin check of %s failed: %s",
+                             aid, exc)
+                twin = None
+            if twin is None:
+                st.pop("owned_as", None)
+                picked_albums.append((alb, st, aid))
+                continue
+            if st.get("owned_as") != twin.get("id"):
+                logger.info(
+                    "interactive search: %s - %s (album %s) is song for song "
+                    "the complete album %s of the same title -- not searched",
+                    (alb.get("artist") or {}).get("artistName"),
+                    alb.get("title"), aid, twin.get("id"))
+            st["owned_as"] = twin.get("id")
+            st["last_attempt"] = now
 
         # Still grouped by artist: that is the unit the discography fallback
         # works on, and it keeps one artist's albums together in the log.
@@ -16507,7 +16579,9 @@ class Orchestrator:
             ast = state.setdefault(f"artist:{art_id}", {})
             if now - float(ast.get("last_attempt") or 0) < cooldown:
                 continue        # don't re-sweep the same artist scope every pass
-            missing_info = all_missing_by_artist.get(int(art_id)) or [
+            missing_info = [
+                r for r in all_missing_by_artist.get(int(art_id)) or []
+                if not (state.get(str(r[2])) or {}).get("owned_as")] or [
                 (a.get("title", "") or "",
                  int((a.get("statistics") or {}).get("trackCount") or 0), _aid)
                 for a, _s, _aid in items]
