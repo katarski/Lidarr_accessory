@@ -2,6 +2,11 @@
 
 Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest first, unchanged. Commit ids are DANIEL's or the scratch clone's as each entry says.
 
+## 2026-12-21 23:22 First live harvest pass on guard-20261221-bughunt: clean
+
+- 23:21:23: the three stuck purges (commands 520878, 550416, 550417) are settled ("Lidarr no longer holds import command ... judged by the files"). Macy Gray '2007 - Big' keeps its folder: "every track is filed, but the submitted files are still in the source -- nothing purged". No Traceback or ERROR since the deploy.
+- Next: a grab pass, to see the rejection memory act on live results.
+
 ## 2026-12-21 23:15 Bug hunt deployed: guard-20261221-bughunt
 
 - cue-test phase 2: "deploy with notes". P2-1 fixed (an album whose whole name is a bracket, '(Untitled)', may open the release title) and P2-2 (the log says when every track is filed but the source files are still there): b6c7745. P2-4 documented in HANDOFF.md section 1.
