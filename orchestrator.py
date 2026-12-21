@@ -7857,6 +7857,30 @@ class Orchestrator:
                 return []                   # two tracks fit as well: no answer
             return [ranked[0][0]]
 
+        def same_version(p: Path, k: str,
+                         cands: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            """`cands` that are the version the file names, when the release
+            has several of one song. norm_title drops what stands in brackets,
+            so on `Safri Duo / Episode II` 'Everything', 'Everything
+            (Epilogue)' and 'Everything (DJ Asle Deep Dub edit)' are one key:
+            a second copy of the Epilogue, its own track filled, would have
+            gone in as the Deep Dub edit."""
+            same = keyed[k]
+            full = [_match_key(t.get("title") or "") for t in same]
+            if len(set(full)) < 2:
+                return cands
+            names = [n for n in [self._tag_title(p)]
+                     + self._title_candidates_from_name(p)
+                     if n and norm_title(n) == k]
+            said = [_match_key(n) for n in names]
+            fit = [t for t, f in zip(same, full) if f in said]
+            if not fit and any(re.search(r"[(\[{]", n) for n in names):
+                near = [max(difflib.SequenceMatcher(None, w, f).ratio()
+                            for w in said) for f in full]
+                fit = [t for t, r in zip(same, near) if r >= max(near) - 0.01]
+            # A file that names no version is the record's first one.
+            return [t for t in cands if t in (fit or same[:1])]
+
         def numbered(p: Path) -> List[Dict[str, Any]]:
             disc, n = self._tag_disc_and_track(p)
             out = []
@@ -7891,7 +7915,10 @@ class Orchestrator:
             if not cands:
                 continue                    # already in the library (or a dupe)
             nums = [t for t in numbered(p) if t in cands]
-            t = nums[0] if nums else cands[0]
+            fits = nums or same_version(p, k, cands)
+            if not fits:
+                continue                    # the version it is has its file
+            t = fits[0]
             used.add(int(t["id"]))
             pairs.append((p, t))
         reject = float(getattr(self.cfg, "verify_track_titles_reject", 0.25))

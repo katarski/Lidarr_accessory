@@ -98,6 +98,32 @@ class Pairing(unittest.TestCase):
         self.assertEqual(got["02 - That's All.flac"], 102)
         self.assertEqual(got["04 - That's All.flac"], 104)
 
+    def test_a_version_never_goes_in_as_another_version(self):
+        # Safri Duo / Episode II: flac and mp3 of each song in the album's
+        # folders, some tracks filled. Brackets are dropped from the key.
+        titles = ["Everything", "Everything (Epilogue)", "Sweet Freedom (radio version)",
+                  "Sweet Freedom (extended club version)", "Baya Baya",
+                  "Baya Baya (ATFC's Dawn vocal)", "Everything (DJ Asle Deep Dub edit)"]
+        names = ["Everything (Epilogue).flac", "Everything (Epilogue).mp3",
+                 "Sweet Freedom.flac", "Baya Baya.flac", "Everything.flac",
+                 "Baya Baya (ATFCs Dawn vocal).mp3"]
+        files = [Path("/d/%s" % n) for n in names]
+        o = _orch(_tracks(titles, filled={1, 3, 5}), files,
+                  tags={n: n.rsplit(".", 1)[0] for n in names})
+        self.assertEqual(_run(o, files), {"Everything (Epilogue).flac": 102,
+                                          "Baya Baya (ATFCs Dawn vocal).mp3": 106})
+        # The number still tells versions apart where the title does not.
+        o = _orch(_tracks(titles, filled={1, 3, 5}), files[4:5],
+                  tags={"Everything.flac": "Everything"},
+                  numbers={"Everything.flac": (1, 7)})
+        self.assertEqual(_run(o, files[4:5]), {"Everything.flac": 107})
+
+    def test_a_plain_title_is_the_first_version(self):
+        files = [Path("/d/Song.flac")]
+        o = _orch(_tracks(["Song (album version)", "Song (live)"]), files,
+                  tags={"Song.flac": "Song"})
+        self.assertEqual(_run(o, files), {"Song.flac": 101})
+
     def test_a_wrong_tag_loses_to_a_right_filename(self):
         titles = ["I Know You Can Feel It", "A Question of Trust"]
         files = [Path("/d/NIN - TRON - 01 - I Know You Can Feel It.flac"),
