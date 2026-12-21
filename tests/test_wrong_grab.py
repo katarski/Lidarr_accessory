@@ -25,6 +25,29 @@ class FakeLidarr:
         self.removed.append((qid, remove_from_client, blocklist))
         return True
 
+    def grabbed_download(self, h):
+        return True                       # Lidarr grabbed it: really listed
+
+
+class FakeQbt:
+    """The client holding the wrong grab, in our category."""
+
+    def __init__(self, root):
+        self.t = [{"hash": "abc", "name": "Some Torrent", "category": "lidarr",
+                   "content_path": str(root), "save_path": str(root.parent)}]
+        self.removed = []
+
+    def torrents(self):
+        return list(self.t)
+
+    def lookup(self, h):
+        return True, next((t for t in self.t if t["hash"] == str(h).lower()),
+                          None)
+
+    def remove(self, h, delete_files=False):
+        self.removed.append((h, delete_files))
+        return True
+
 
 class WrongGrab(unittest.TestCase):
 
@@ -47,7 +70,12 @@ class WrongGrab(unittest.TestCase):
         o = Orchestrator.__new__(Orchestrator)
         o.lidarr = FakeLidarr()
         o.cfg = SimpleNamespace(watch_root=self.wr, audio_extensions=[".flac"],
-                                verify_track_titles_accept=0.6)
+                                verify_track_titles_accept=0.6,
+                                qbt_category="lidarr",
+                                sweep_ledger_file=str(Path(self.tmp.name)
+                                                      / "sweep_ledger.json"))
+        o.qbt = FakeQbt(self.root)
+        o._get_qbt = lambda: o.qbt
         o._skip_seen = set()
         o.recorded = []
         o._record = lambda *a, **k: o.recorded.append(k.get("reason"))
@@ -60,8 +88,12 @@ class WrongGrab(unittest.TestCase):
     def test_rejected_blocklisted_and_deleted(self):
         o = self.orch()
         self.assertTrue(o._reject_wrong_grab(self.root, self.root, self.audios, "r"))
-        self.assertEqual(o.lidarr.removed, [(5, True, True)])
+        # through the ONE remover: the queue row blocklisted WITHOUT Lidarr
+        # touching the client, the torrent removed by us with its files
+        self.assertEqual(o.lidarr.removed, [(5, False, True)])
+        self.assertEqual(o.qbt.removed, [("abc", True)])
         self.assertFalse(self.root.exists())
+        self.assertIn("blocklisted in Lidarr", o.recorded[-1])
 
     def test_songs_that_agree_are_not_rejected(self):
         o = self.orch(cov=(0.9, 9, 10))

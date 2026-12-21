@@ -71,9 +71,10 @@ def orch(root, lidarr, qbt, delete_folder=False, delete_originals=False):
     s._delete_orphan_cue = lambda cue, reason: s.orphan.append(cue)
     s._reap_torrent = lambda h, blocklist=True: s.deleted.append(("reap", h))
     s._lidarr_generation = lambda: 0
+    s._grab_targets = lambda: {}
     for name in ("_folder_fully_owned", "_our_torrent_for_folder",
                  "_dispose_redundant_download", "_deselect_album_in_torrent",
-                 "_remove_torrent"):
+                 "_remove_torrent", "_remember_rejected", "_release_memory"):
         setattr(s, name, getattr(Orchestrator, name).__get__(s))
     return s
 

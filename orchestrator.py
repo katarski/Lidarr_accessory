@@ -77,6 +77,9 @@ _FS_INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 # stores ":", trailing year suffixes, "The "/"A " prefixes, commas,
 # ampersands vs "and", etc.).
 _MATCH_LEADING_ARTICLE = re.compile(r"^(the|a|an)\s+")
+# Guards the lazy creation of an Orchestrator's ReleaseMemory (one per
+# instance, shared by every worker thread).
+_RELMEM_LOCK = threading.Lock()
 # Only strip year when it's bracketed at the end -- "Album (2006)" or
 # "Album [2006]". A bare trailing "3121" must NOT be eaten, because
 # that's Prince's album name, not a year. Likewise Weezer's "2000",
@@ -6330,21 +6333,20 @@ class Orchestrator:
                         "than this folder -- not rejected", folder.name[:44],
                         str(tgt.get("title"))[:40])
             return False
-        thash = str(tgt["hash"])
-        row = next((r for r in (self.lidarr.queue_list() or [])
-                    if str(r.get("downloadId") or "").lower() == thash), None)
-        how = ""
-        if row is not None and row.get("id") is not None:
-            if self.lidarr.queue_remove(int(row["id"]), remove_from_client=True,
-                                        blocklist=True):
-                how = "blocklisted in Lidarr and removed from qBittorrent"
-        if not how:
-            q = self._get_qbt()
-            if q is not None and self._qbt_ours_by_hash(q, thash) and \
-                    q.remove(thash, delete_files=True):
-                how = "removed from qBittorrent (not in Lidarr's queue to blocklist)"
-        if not how:
+        thash = str(tgt["hash"]).lower()
+        # Through the ONE remover (category, claims, outage; CLAIMS-1). This
+        # used Lidarr's queue delete with removeFromClient=true, and called it
+        # "blocklisted in Lidarr" on any 200 -- for a release we added through
+        # Prowlarr Lidarr never grabbed, the 200 blocklisted nothing and the
+        # search grabbed 'Edith Piaf - La vie en rose' again and again.
+        if not self._remove_torrent(thash, delete_files=True, blocklist=True,
+                                    why=" (wrong music for its grab)"):
             return False
+        if self._release_memory().lidarr_took(thash) is False:
+            how = ("removed from qBittorrent; Lidarr has no grab of it to "
+                   "blocklist, so the pipeline remembers it as rejected")
+        else:
+            how = "blocklisted in Lidarr and removed from qBittorrent"
         try:
             if root.is_dir():
                 shutil.rmtree(root)
@@ -6653,6 +6655,93 @@ class Orchestrator:
                 tmp.replace(Path(p))
             except OSError as exc:  # noqa: BLE001
                 logger.debug("grab targets: could not save: %s", exc)
+
+    # ---- releases the pipeline rejected (release_memory.py) -----------------
+    # Lidarr's blocklist cannot hold a release Lidarr never grabbed (our
+    # Prowlarr/magnet adds) nor one whose queue row is already gone, and the
+    # search grabbed both again and again -- and grabbed releases Lidarr HAD
+    # blocklisted, since a grab through the API does not check that. Every
+    # blocklisting removal is also written here; every ranking asks here.
+
+    def _release_memory(self):
+        mem = getattr(self, "_relmem", None)
+        if mem is not None:
+            return mem
+        with _RELMEM_LOCK:
+            mem = getattr(self, "_relmem", None)
+            if mem is None:
+                from release_memory import ReleaseMemory
+                base = getattr(getattr(self, "cfg", None),
+                               "sweep_ledger_file", None)
+                mem = ReleaseMemory(
+                    str(Path(base).with_name("rejected_releases.json"))
+                    if base else None)
+                self._relmem = mem
+        return mem
+
+    def _note_grab(self, thash: Any, guid: Any = "", title: Any = "") -> None:
+        """Remember which release a grab's infohash came from, so a rejection
+        that knows only the hash can still name the release."""
+        try:
+            self._release_memory().note_grab(thash, guid, title)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("release memory: grab not noted: %s", exc)
+
+    def _remember_rejected(self, thash: str, rows: Sequence[Dict[str, Any]],
+                           why: str = "", lidarr: Optional[bool] = None) -> None:
+        """Write a blocklisted release into the pipeline's own memory, with the
+        title and guid of its grab (our grab note, our grab record, else its
+        Lidarr queue row)."""
+        try:
+            h = str(thash or "").strip().lower()
+            mem = self._release_memory()
+            info = mem.grab_info(h)
+            title = str(info.get("title") or "")
+            if not title:
+                rec = (self._grab_targets() or {}).get(h) or {}
+                title = str(rec.get("title") or "")
+            if not title:
+                title = next((str(r.get("title")) for r in rows or []
+                              if r.get("title")), "")
+            mem.reject(h, info.get("guid") or "", title, why=why, lidarr=lidarr)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("release memory: rejection of %s not remembered: %s",
+                           str(thash or "?")[:12], exc)
+
+    # Lidarr's own word for a release on its blocklist ("Release is
+    # blocklisted"; "blacklisted" before Lidarr 1.0).
+    _LIDARR_BLOCKLISTED_RE = re.compile(r"(?i)\b(?:block|black)\s*-?\s*list")
+
+    def _release_rejected(self, raw: Dict[str, Any]) -> str:
+        """Why this search result must not be grabbed again -- Lidarr has it
+        on its blocklist, or the pipeline rejected it before -- or ''."""
+        for rej in raw.get("rejections") or []:
+            if isinstance(rej, dict):
+                txt = rej.get("reason") or rej.get("message") or ""
+            else:
+                txt = rej or ""
+            if self._LIDARR_BLOCKLISTED_RE.search(str(txt)):
+                return "on Lidarr's blocklist"
+        try:
+            kind = self._release_memory().rejected(raw)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("release memory: lookup failed: %s", exc)
+            kind = ""
+        return f"rejected by the pipeline before ({kind})" if kind else ""
+
+    def _reap_note(self, thash: Any, single: bool = True) -> str:
+        """The message suffix for a torrent a discard removed with a blocklist:
+        "blocklisted" only when Lidarr's blocklist really took it."""
+        what = "torrent" if single else "discography torrent"
+        try:
+            took = self._release_memory().lidarr_took(thash)
+        except Exception:  # noqa: BLE001
+            took = None
+        if took is False:
+            return (f" and removed the {what} -- Lidarr has no grab of it to "
+                    "blocklist, so the pipeline remembers it as rejected and "
+                    "will not grab it again")
+        return f" and removed + blocklisted the {what}"
 
     def _grab_target_for_folder(self, folder: Path) -> Optional[Dict[str, Any]]:
         """The album a folder's torrent was grabbed for, or None."""
@@ -12846,6 +12935,7 @@ class Orchestrator:
         artn_bare = artn.replace(" ", "")
         guard_artist = bool(artn) and len(artn_bare) <= 4
         dropped_artist = 0
+        dropped_rejected: List[str] = []
         for raw in releases or []:
             if not _is_torrent_release(raw):
                 continue
@@ -12853,6 +12943,10 @@ class Orchestrator:
             if not guid or guid in blocked:
                 continue
             title = raw.get("title") or ""
+            rejected = self._release_rejected(raw)
+            if rejected:
+                dropped_rejected.append(f"{title} [{rejected}]")
+                continue
             vid = self._release_is_non_audio(title)
             if vid:
                 dropped_video.append(f"{title} [{vid}]")
@@ -12945,6 +13039,12 @@ class Orchestrator:
                 artist, album, len(dropped_video),
                 "; ".join(dropped_video[:3])
                 + (" ..." if len(dropped_video) > 3 else ""))
+        if dropped_rejected:
+            logger.info(
+                "interactive search: %s / %s -- skipped %d release(s) already "
+                "rejected: %s", artist, album, len(dropped_rejected),
+                "; ".join(dropped_rejected[:3])
+                + (" ..." if len(dropped_rejected) > 3 else ""))
         # Relevant (title >= floor) first; then lossless precedence (when
         # preferring); then SEEDERS, then the finer title relation.
         #
@@ -14123,6 +14223,7 @@ class Orchestrator:
                 self._reject_grab(artist, str(missing[0]), ih or "", qbt,
                                   blocklist=False)
                 continue
+            self._note_grab(thash, guid, title)
             files = []
             try:
                 # DO NOT pause here. A magnet's file list lives in metadata that
@@ -15139,6 +15240,7 @@ class Orchestrator:
                 thash, aid,
                 alb.get("artistId") or (alb.get("artist") or {}).get("id"),
                 str(cand.get("title") or ""))
+            self._note_grab(thash, cand.get("guid"), cand.get("title"))
             verdict, info = self._verify_torrent(
                 qbt, thash, expected, label, album_id=aid)
             if verdict == "accept":
@@ -15272,6 +15374,7 @@ class Orchestrator:
                 thash, aid,
                 alb.get("artistId") or (alb.get("artist") or {}).get("id"),
                 str(cand.get("title") or ""))
+            self._note_grab(thash, guid, cand.get("title"))
             verdict, info = self._verify_torrent(
                 qbt, thash, expected, label, album_id=aid)
             if verdict == "accept":
@@ -15414,6 +15517,7 @@ class Orchestrator:
                   for (t, exp, aid) in missing]
         dropped_video_a = 0
         dropped_wrong_artist = 0
+        dropped_rejected_a: List[str] = []
         scored: List[Dict[str, Any]] = []
         for raw in releases or []:
             if not _is_torrent_release(raw):
@@ -15422,6 +15526,10 @@ class Orchestrator:
             if not guid or guid in blocked:
                 continue
             title = raw.get("title") or ""
+            rejected = self._release_rejected(raw)
+            if rejected:
+                dropped_rejected_a.append(f"{title} [{rejected}]")
+                continue
             # Video first, before anything else can whitelist it: a discography
             # (`is_disco`) is judged on fill value alone and skips the
             # unofficial check entirely, so this is the only gate a concert
@@ -15576,6 +15684,12 @@ class Orchestrator:
                 "interactive search: %s -- refused %d release(s) the indexer "
                 "credits to a DIFFERENT artist (artistName says so)",
                 artist, dropped_wrong_artist)
+        if dropped_rejected_a:
+            logger.info(
+                "interactive search: %s -- skipped %d release(s) already "
+                "rejected: %s", artist, len(dropped_rejected_a),
+                "; ".join(dropped_rejected_a[:3])
+                + (" ..." if len(dropped_rejected_a) > 3 else ""))
         # COST vs BENEFIT. Everything above ranks a discography purely on how
         # many gaps it could close; nothing ever looked at its size. Measured
         # consequences, all live: 27.34 GB of '2PAC, Tupac' downloading to fill
@@ -15831,6 +15945,7 @@ class Orchestrator:
                     "interactive search: %s -- grabbed %s but no queue hash; "
                     "leaving it to download", artist_name, kind)
                 return True
+            self._note_grab(thash, guid, cand.get("title"))
             if cand.get("_is_disco"):
                 verdict, detail = self._verify_discography(
                     qbt, thash, cand.get("title") or "", missing=missing)
@@ -19520,15 +19635,31 @@ class Orchestrator:
             logger.warning("torrent %r%s: none of its %d queue row(s) accepted "
                            "the blocklist -- Lidarr may grab it again",
                            name, why, len(rows))
+        listed: Optional[bool] = None
+        if blocklist:
+            # A 200 on the row is not a blocklist entry: Lidarr blocklists only
+            # a download it grabbed itself (its history), so a Prowlarr/magnet
+            # add of ours, or a row already gone, leaves the release grabbable.
+            # The pipeline remembers it either way (release_memory.py).
+            listed = False
+            if took:
+                ask = getattr(self.lidarr, "grabbed_download", None)
+                listed = (ask(thash) is not False) if callable(ask) else True
+            self._remember_rejected(thash, rows, why=why, lidarr=listed)
         if not from_client:
             return took > 0
         if t is None:
             return True                          # not in the client (any more)
         ok = bool(q.remove(thash, delete_files=delete_files))
         if ok:
+            note = ""
+            if blocklist:
+                note = (" (blocklisted)" if listed else
+                        " (not on Lidarr's blocklist -- Lidarr never grabbed "
+                        "it or its queue row was gone; remembered as rejected "
+                        "by the pipeline)")
             logger.info("removed torrent %r%s%s%s", name,
-                        " with its data" if delete_files else "",
-                        " (blocklisted)" if blocklist and took else "", why)
+                        " with its data" if delete_files else "", note, why)
         return ok
 
     def _reap_torrent(self, thash: str, blocklist: bool = True) -> bool:
@@ -19584,7 +19715,8 @@ class Orchestrator:
                 other_audio += 1    # another album still wanted, or with data
         if other_audio == 0 and reap_if_last and desel:
             if self._reap_torrent(t.get("hash"), blocklist=True):
-                return " and removed + blocklisted the discography torrent (no other wanted albums left)"
+                return (self._reap_note(t.get("hash"), single=False)
+                        + " (no other wanted albums left)")
             return ""
         if desel:
             # Never claim a deselect that did not happen: qBit can refuse
@@ -19631,7 +19763,10 @@ class Orchestrator:
                 contains = bool(cp) and (fr.startswith(cp + "/") or fr.startswith(mapped + "/"))
                 if exact:
                     if self._reap_torrent(t.get("hash"), blocklist=True):
-                        return " and removed + blocklisted the torrent (Lidarr will try a different release)"
+                        note = self._reap_note(t.get("hash"))
+                        if note.endswith("blocklisted the torrent"):
+                            note += " (Lidarr will try a different release)"
+                        return note
                     return ""
                 if contains:
                     return self._deselect_album_in_torrent(t, folder, reap_if_last=True)
