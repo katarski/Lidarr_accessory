@@ -124,6 +124,22 @@ class DeluxeSwitch(unittest.TestCase):
         self.assertEqual(imported[1], ["Artist - Album - 01 - Alpha.flac",
                                        "Artist - Album - 02 - Beta.flac"])
 
+    def test_a_switch_that_files_nothing_more_is_undone(self):
+        # Counting Crows / This Desert Life: 11 of 11 became 11 of 12, a gap
+        # the search filled with the same download again and again.
+        d, o, root, lid, imported = _setup()
+        self.addCleanup(d.cleanup)
+
+        def imp(rec, aid, files):
+            imported.append(sorted(p.name for p in files))
+            lid.filed = 2                  # the untracked files fit no track
+            return 77
+        o._import_library_folder_by_tracknumber = imp
+        out = o._switch_to_fitting_release({"id": 5, "title": "Album"}, 3, root)
+        self.assertEqual(lid.switches, [DLX, STD])
+        self.assertEqual((lid.monitored, lid.filed), (STD, 2))
+        self.assertIn("held 2 of 2 before -- restored release 1", out)
+
     def test_what_the_album_holds_is_counted_from_its_files(self):
         # After a switch Lidarr's GET /album/{id} kept the old release's
         # statistics (Allred / Covers: 0 of 10 while 12 of 12 were filed);

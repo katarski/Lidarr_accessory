@@ -7324,8 +7324,13 @@ class Orchestrator:
         and untracked together), and at least 90% of their song titles on it
         -- and of the tracked files' titles too: an edition carries the record
         Lidarr holds. Then file them by title (_import_library_folder_by_tracknumber only
-        fills empty tracks). If the album ends up holding fewer files than
-        before, the old release is restored and its files filed again.
+        fills empty tracks). If the album does not end up holding MORE files
+        than before, the old release is restored and its files filed again:
+        `Counting Crows / This Desert Life`, complete at 11 of 11, was moved
+        to the 12-track release three times (19-21 Dec) for a rip's joined
+        'St. Robinson... + Kid Things' that fits no track of it. 11 filed, 11
+        before -- and the album was a gap again: searched, downloaded again
+        (378 MB each time), switched back by that import, switched again here.
         `budget` ([switches left this pass]) is spent only on a switch.
         Returns what was done, for the audit report."""
         from collections import Counter
@@ -7424,7 +7429,7 @@ class Orchestrator:
             self.lidarr.wait_for_command(int(cmd), timeout_seconds=600)
         after = sum(1 for t in self._settled_tracks(album_id, n)
                     if t.get("hasFile"))
-        if after < before:
+        if after <= before:
             if prev and self.lidarr.set_album_monitored_release(
                     album_id, int(prev), allow_orphaning=True):
                 self._settled_tracks(album_id, prev_n)
