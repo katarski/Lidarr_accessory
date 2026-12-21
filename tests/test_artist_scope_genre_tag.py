@@ -43,6 +43,23 @@ class GenreTagIsNotTheAlbumName(unittest.TestCase):
                         "g3")
         self.assertEqual(len(got), 1)
 
+    def test_an_album_whose_whole_name_is_the_leading_bracket_matches(self):
+        for album, title in (
+                ("(Untitled)", "(Untitled) - Lowell Fulson [FLAC]"),
+                ("[The Blue Album]",
+                 "[The Blue Album] Lowell Fulson - 1994, FLAC")):
+            with self.subTest(album=album):
+                got = self.o._rank_artist_releases(
+                    [_rel(title, "g4", artistName="Lowell Fulson")],
+                    "Lowell Fulson", [(album, 12, 45300)], [], artist_id=745)
+                self.assertEqual(len(got), 1)
+
+    def test_a_genre_tag_does_not_name_an_unbracketed_genre_album(self):
+        got = self.o._rank_artist_releases(
+            [_rel(FULSON, "g5", artistName="Lowell Fulson")],
+            "Lowell Fulson", [("Blues", 12, 45301)], [], artist_id=745)
+        self.assertEqual(got, [])
+
 
 if __name__ == "__main__":
     unittest.main()

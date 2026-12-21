@@ -1013,8 +1013,13 @@ def settle_pending_purges(lidarr, ledger, index, tolerance_seconds: float = 10.0
         if getattr(lidarr, "failure_generation", 0) != gen:
             continue                              # an outage is not an answer
         paths = list(rec.get("paths") or [])
-        if filed and rec.get("mode") == "move":
-            filed = not any(os.path.exists(p) for p in paths)
+        if filed and rec.get("mode") == "move" and any(
+                os.path.exists(p) for p in paths):
+            logger.warning("harvest purge %s: every track is filed, but the "
+                           "submitted files are still in the source -- "
+                           "nothing purged", name)
+            ledger.drop_pending(src)
+            continue
         if not filed:
             logger.warning("harvest purge %s: Lidarr did not file every "
                            "submitted track -- nothing purged", name)

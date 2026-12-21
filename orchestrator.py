@@ -15589,6 +15589,9 @@ class Orchestrator:
             # '(Blues)' tag and was grabbed for it four times.
             tident = set(self._norm_title(
                 self._GENRE_PREFIX_RE.sub("", title)).split())
+            tag = self._GENRE_PREFIX_RE.match(title)
+            lead_groups = {self._norm_title(g) for g in re.findall(
+                r"[\(\[][^)\]]*[\)\]]", tag.group(0) if tag else "")}
             # Best single missing-album match.
             best_ratio, best_match = 0.0, None
             for specific, t, exp, aid in m_norm:
@@ -15611,7 +15614,12 @@ class Orchestrator:
                              and w not in self._TITLE_STOPWORDS
                              and w not in artn.split()}
                 if alb_ident and not (alb_ident & tident):
-                    continue
+                    # An album whose WHOLE name is a bracket -- '(Untitled)',
+                    # '[Rammstein]' -- can open the title itself; that group
+                    # is its name, not a genre tag.
+                    whole = re.fullmatch(r"\s*[\(\[][^)\]]*[\)\]]\s*", t)
+                    if not (whole and self._norm_title(t) in lead_groups):
+                        continue
                 if ratio > best_ratio:
                     best_ratio, best_match = ratio, (t, exp, aid)
             is_disco = info is not None
