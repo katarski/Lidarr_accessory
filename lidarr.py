@@ -1105,9 +1105,22 @@ class LidarrClient:
             return None
 
     def command_status(self, command_id: int) -> Optional[str]:
+        """queued | started | completed | failed | aborted ...; "gone" when
+        Lidarr answers 404 -- it no longer holds the command (its command
+        records live in memory: a restart or its housekeeping drops them), so
+        it will never report again; None when Lidarr gave no answer. A 404
+        read as "no answer" kept three harvest purges pending for good and
+        asked about them every pass (192 warnings in 72 h, Dec 2026)."""
         try:
             resp = self._get(f"/api/v1/command/{command_id}")
             return resp.get("status")  # queued | started | completed | failed
+        except requests.HTTPError as exc:
+            if getattr(exc.response, "status_code", None) == 404:
+                logger.info("command_status(%s): Lidarr no longer holds this "
+                            "command", command_id)
+                return "gone"
+            logger.warning("command_status(%s) failed: %s", command_id, exc)
+            return None
         except Exception as exc:
             logger.warning("command_status(%s) failed: %s", command_id, exc)
             return None

@@ -983,6 +983,8 @@ def settle_pending_purges(lidarr, ledger, index, tolerance_seconds: float = 10.0
     command completed, every submitted track now has a file, and in move mode
     every submitted path has left the source. A command still running waits;
     one that failed, or left a track without a file, purges nothing.
+    A command Lidarr no longer holds ("gone": Lidarr restarted, or dropped
+    its record) is judged by the files alone, the same proof as above.
     Returns the number of sources purged."""
     done = 0
     for src, rec in list(ledger.pending.items()):
@@ -990,7 +992,11 @@ def settle_pending_purges(lidarr, ledger, index, tolerance_seconds: float = 10.0
         status = lidarr.command_status(int(rec.get("cid") or 0))
         if status is None or status in ("queued", "started"):
             continue                              # not yet, or no answer
-        if status != "completed":
+        if status == "gone":
+            logger.info("harvest purge %s: Lidarr no longer holds import "
+                        "command %s -- judged by the files", name,
+                        rec.get("cid"))
+        elif status != "completed":
             logger.warning("harvest purge %s: import command %s ended %r -- "
                            "nothing purged", name, rec.get("cid"), status)
             ledger.drop_pending(src)
