@@ -3,9 +3,11 @@ changed since it last acted on it (neither on disk nor in Lidarr).
 
 Every pass re-ran the whole repair -- two RefreshArtist calls, an album PUT,
 a /manualimport probe -- on every folder it could not fix."""
+import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -63,6 +65,48 @@ class AuditRemembersWhatItDid(unittest.TestCase):
             os.utime(album / "04.flac", (2e9, 2e9))
             _orch(root, state, touched, rows).audit_library_vs_lidarr()
             self.assertGreater(len(touched), n)
+
+    def test_rewritten_tags_are_no_change(self):
+        # Don Davis / The Matrix Revolutions: the audit's refresh makes Lidarr
+        # rewrite the tags, so every file is newer on the next pass.
+        with tempfile.TemporaryDirectory() as tmp, \
+                tempfile.TemporaryDirectory() as state:
+            root = Path(tmp) / "Music"
+            album = root / "Artist" / "Album"
+            album.mkdir(parents=True)
+            files = [album / n for n in ("01.m4a", "02.m4a", "03.m4a")]
+            for f in files:
+                f.write_bytes(b"x")
+            touched, rows = [], []
+            _orch(root, state, touched, rows).audit_library_vs_lidarr()
+            n = len(touched)
+            self.assertGreater(n, 0)
+            for f in files:
+                os.utime(f, (2e9, 2e9))
+            _orch(root, state, touched, rows).audit_library_vs_lidarr()
+            self.assertEqual(len(touched), n)
+            files[0].rename(album / "04.m4a")                  # other files
+            _orch(root, state, touched, rows).audit_library_vs_lidarr()
+            self.assertGreater(len(touched), n)
+
+    def test_what_was_saved_by_time_still_counts(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                tempfile.TemporaryDirectory() as state:
+            root = Path(tmp) / "Music"
+            album = root / "Artist" / "Album"
+            album.mkdir(parents=True)
+            files = [album / "01.flac", album / "02.flac"]
+            for f in files:
+                f.write_bytes(b"x")
+            o = _orch(root, state, [], [])
+            seen = Path(state) / "r.seen.json"
+            seen.write_text(json.dumps({str(album): [
+                o._folder_signature(files), 1, time.time(), "no-candidates"]}))
+            touched = []
+            _orch(root, state, touched, []).audit_library_vs_lidarr()
+            os.utime(files[0], (2e9, 2e9))
+            _orch(root, state, touched, []).audit_library_vs_lidarr()
+            self.assertEqual(touched, [])
 
     def test_disc_folders_count_as_the_albums_files(self):
         # Safri Duo / Episode II: files at the top and in disc folders.

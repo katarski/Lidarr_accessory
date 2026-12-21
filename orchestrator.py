@@ -10836,6 +10836,17 @@ class Orchestrator:
     # before the week is out.
     _AUDIT_SEEN_TTL = 7 * 86400
 
+    @staticmethod
+    def _names_signature(folder: Path, audios: List[Path]) -> str:
+        """An album folder's audio by count and names. Not by time: the
+        audit's own RefreshArtist makes Lidarr rewrite the files' tags, so a
+        signature with the newest mtime never matched again and Don Davis'
+        'The Matrix Revolutions' was repaired in 41 of 41 passes, every file
+        of it rewritten each time."""
+        names = sorted(os.path.relpath(str(a), str(folder)) for a in audios)
+        return "%d:n:%s" % (len(names), hashlib.sha1(
+            "\n".join(names).encode("utf-8", "surrogatepass")).hexdigest()[:16])
+
     def _audit_seen_path(self) -> Optional[Path]:
         rf = self.cfg.library_audit_report_file
         return rf.with_suffix(".seen.json") if rf else None
@@ -11479,12 +11490,15 @@ class Orchestrator:
                 # Discrepancy! Decide whether to act.
                 album_key = str(album_dir)
                 action_taken = ""
-                disk_sig = self._folder_signature(audios)
+                disk_sig = self._names_signature(album_dir, audios)
                 # (album_rec is only looked up for an artist Lidarr has.)
                 lidarr_n = (_album_track_file_count(album_rec)
                             if artist_rec is not None and album_rec is not None
                             else -1)
                 prev = audit_seen.get(album_key)
+                if (isinstance(prev, list) and len(prev) >= 4
+                        and prev[0] == self._folder_signature(audios)):
+                    prev[0] = disk_sig          # saved by count and time
                 # Only a repair costs Lidarr anything: an artist it does not
                 # have is reported, not repaired, and needs no memory.
                 unchanged = (artist_rec is not None
