@@ -5112,6 +5112,18 @@ class Orchestrator:
                         best = ordered
         return best
 
+    @staticmethod
+    def _folder_names_gap(name: str, gap: Dict[str, Any],
+                          other: Dict[str, Any]) -> bool:
+        """Does a folder's name hold the whole title of `gap`, and not that of
+        `other` -- or `other`'s only as part of the gap's?"""
+        said = set(_match_key(name or "").split())
+        ours = set(_match_key(gap.get("title") or "").split())
+        theirs = set(_match_key(other.get("title") or "").split())
+        if not ours or not ours <= said:
+            return False
+        return not theirs or not theirs <= said or theirs < ours
+
     def _identify_album_by_content(
         self,
         folder: Path,
@@ -5338,20 +5350,13 @@ class Orchestrator:
         # 1995 album it is (30/30): 8 of its tracks now carry the wrong songs.
         mine = next((r[0] for r in results if r[2] is winner), 0)
         if whole and mine:
-            def _words(a) -> set:
-                return set(_match_key(a.get("title") or "").split())
-
-            ours = _words(winner)
-            named = bool(ours) and ours <= hint_words
             whole.sort(key=_order)
             for a, _total, _have in whole[:12]:
-                tw = _words(a)
-                a_named = bool(tw) and tw <= hint_words
-                if named and (not a_named or tw < ours):
-                    continue              # the folder's name says the gap
+                if self._folder_names_gap(hint, winner, a):
+                    continue
                 theirs = _songs_matched(a)
                 if theirs >= mine or (theirs == mine - 1 and theirs >= 2
-                                      and a_named and not named):
+                                      and self._folder_names_gap(hint, a, winner)):
                     logger.info(
                         "content-identify: %s fits the gap %r (%d/%d titles), "
                         "but as well %r (%d/%d), which the library holds "
@@ -6163,6 +6168,50 @@ class Orchestrator:
                 out.append(child)
         return out
 
+    def _other_recording(self, folder: Path, album_title: str) -> List[str]:
+        """The live/demo/remix words a download's folders carry (below the
+        torrent's own folder) and the album's title does not. The songs are
+        the same, the recordings are not: `02-Live Recordings/1966/02.
+        ''Saturday Club'' BBC Radio 12-4-66` was filed as the studio single
+        'You Don't Have to Say You Love Me'."""
+        try:
+            parts = folder.relative_to(self.cfg.watch_root).parts
+        except (AttributeError, TypeError, ValueError):
+            parts = ()
+        text = " ".join(parts[1:] or (folder.name,)).lower()
+        words = lambda t: set(re.findall(r"[a-z]+", t.lower()))  # noqa: E731
+        return sorted((words(text) & self._NOISE_IDENT_TOKENS)
+                      - words(album_title or ""))
+
+    def _none_filed(self, cmd: int, audios: Sequence[Path]) -> bool:
+        """Did an import that MOVES files end without taking one? Lidarr calls
+        that "successful" too, when every name is taken in the album's folder.
+        A command still running is no answer (False)."""
+        rec = self.lidarr.wait_for_command(
+            int(cmd), timeout_seconds=int(getattr(
+                self.cfg, "manual_import_timeout_seconds", 300) or 300)) or {}
+        if str(rec.get("status") or "").lower() not in (
+                "completed", "failed", "aborted"):
+            return False
+        return all(a.exists() for a in audios)
+
+    def _record_none_filed(self, key_path: Path, folder: Path,
+                           audios: Sequence[Path], artist: str, album: str,
+                           how: str) -> bool:
+        """The album is known, but nothing went in: a failure, never an
+        import. `Safri Duo / Episode II` was recorded as imported five times
+        in three days with its 9 files still in the download. True: the folder
+        is judged, no further step may take it for another album."""
+        logger.warning(
+            "%s: Lidarr filed none of the %d file(s) of %s into %s / %r -- "
+            "left in place", how.capitalize(), len(audios), folder.name[:50],
+            artist[:26], album[:44])
+        self._record(
+            key_path, outcome="failed", pre_split=True, artist=artist,
+            album=album, track_count=len(audios),
+            reason=f"{how}: Lidarr filed none of its files")
+        return True
+
     def _rescue_by_song_titles(
         self, key_path: Path, folder: Path, audios: List[Path],
         artist_name: str, album_name: str, reason: str,
@@ -6204,6 +6253,14 @@ class Orchestrator:
         alb = self._resolve_album_by_song_titles(aid, audios)
         if not alb:
             return False
+        marks = self._other_recording(folder, str(alb.get("title") or ""))
+        if marks:
+            logger.info(
+                "Song-title rescue: %s fits %r by its songs, but it is marked "
+                "%s and the album is not -- another recording of them, not "
+                "imported", folder.name[:50], str(alb.get("title"))[:44],
+                "/".join(marks))
+            return False
         # Point the album at the release matching what is on disk before
         # mapping, exactly as the audit does -- otherwise a 12-file folder can
         # map against a 24-track edition and half the files find no track.
@@ -6218,6 +6275,10 @@ class Orchestrator:
         logger.info(
             "Song-title rescue: %s -> Lidarr album %r (cmd=%s), %d file(s)",
             folder.name[:50], str(alb.get("title"))[:44], cmd, len(audios))
+        if self._none_filed(cmd, audios):
+            return self._record_none_filed(
+                key_path, folder, audios, artist_name,
+                str(alb.get("title") or ""), "song-title rescue")
         self._rename_album_to_convention(aid, int(alb.get("id") or 0), cmd)
         # Lidarr caches a per-album track count on the ARTIST, and a
         # ManualImport does not recompute it: the album page read 11/11 while
@@ -7061,6 +7122,10 @@ class Orchestrator:
             "Grab target: %s -> the album this torrent was grabbed for, "
             "%s / %r (cmd=%s), %d file(s)", folder.name[:44], artist_name[:26],
             str(alb.get("title"))[:40], cmd, len(audios))
+        if self._none_filed(cmd, audios):
+            return self._record_none_filed(
+                key_path, folder, audios, artist_name,
+                str(alb.get("title") or ""), "grab target")
         self._rename_album_to_convention(aid, album_id, cmd)
         # Same stale-statistic reconcile as the song-title rescue: without it
         # the artist page keeps showing the pre-import count.
@@ -7098,7 +7163,11 @@ class Orchestrator:
         Only INCOMPLETE albums are considered, and only a decisive winner is
         returned: >= 60% of the album's tracks present AND a clear margin over
         the runner-up, so a greatest-hits record cannot swallow a studio album
-        whose songs it happens to share.
+        whose songs it happens to share. An album Lidarr holds complete is a
+        rival all the same: when it carries every song the winner was matched
+        by, the folder is a copy of it, not the gap -- unless the folder's
+        name says the gap. (Alanis Morissette's 1995 album, 30/30, went into
+        the 2019 cast recording of the same songs.)
         """
         if not artist_id or not audios:
             return None
@@ -7120,23 +7189,12 @@ class Orchestrator:
             albums = self.lidarr.list_albums_for_artist(int(artist_id)) or []
         except Exception:  # noqa: BLE001
             return None
-        scored: List[Tuple[float, Dict[str, Any], int]] = []
-        for a in albums:
-            st = a.get("statistics") or {}
-            have = int(st.get("trackFileCount") or 0)
-            total = int(st.get("totalTrackCount") or 0)
-            if total and have >= total:
-                continue           # already complete -- nothing to fix
-            try:
-                tracks = self.lidarr.list_tracks_for_album(int(a["id"])) or []
-            except Exception:  # noqa: BLE001
-                return None
-            if self._lidarr_generation() != gen:
-                return None
-            if not tracks:
-                continue
-            pool = list(want)
-            hits = 0
+        scored: List[Tuple[float, Dict[str, Any], int, float, List[str]]] = []
+        whole: List[Tuple[int, Dict[str, Any]]] = []
+
+        def _present(tracks, files) -> List[str]:
+            """The files' titles that are tracks of this list."""
+            pool, found = list(files), []
             for tr in tracks:
                 key = _match_key(str(tr.get("title") or ""))
                 if not key:
@@ -7147,14 +7205,32 @@ class Orchestrator:
                     if s > best_s:
                         best_i, best_s = i, s
                 if best_i >= 0 and best_s >= 0.72:
-                    hits += 1
-                    pool.pop(best_i)      # each file answers for one track
+                    found.append(pool.pop(best_i))   # each file answers for one track
+            return found
+
+        for a in albums:
+            st = a.get("statistics") or {}
+            have = int(st.get("trackFileCount") or 0)
+            total = int(st.get("totalTrackCount") or 0)
+            if total and have >= total:
+                whole.append((total, a))   # nothing to fix, but a rival (below)
+                continue
+            try:
+                tracks = self.lidarr.list_tracks_for_album(int(a["id"])) or []
+            except Exception:  # noqa: BLE001
+                return None
+            if self._lidarr_generation() != gen:
+                return None
+            if not tracks:
+                continue
+            songs = _present(tracks, want)
+            hits = len(songs)
             scored.append((hits / float(len(tracks)), a, hits,
-                           hits / float(max(1, len(want)))))
+                           hits / float(max(1, len(want))), songs))
         if not scored:
             return None
         scored.sort(key=lambda x: (x[0], x[3]), reverse=True)
-        cov, alb, hits, fcov = scored[0]
+        cov, alb, hits, fcov, songs = scored[0]
         runner = scored[1][0] if len(scored) > 1 else 0.0
         # TWO directions, and a PART of an album only has one of them.
         # `cov` asks how much of the album these files cover -- it cannot reach
@@ -7178,6 +7254,26 @@ class Orchestrator:
                     audios[0].parent.name[:40], str(alb.get("title"))[:40],
                     cov, runner, fcov, runner_f)
             return None
+        name = " ".join((audios[0].parent.parent.name, audios[0].parent.name))
+        said = set(_match_key(name).split())
+        whole.sort(key=lambda x: (
+            not set(_match_key(x[1].get("title") or "").split()) <= said,
+            abs(x[0] - hits)))
+        for _total, a in whole[:20]:
+            if ("compilation" in {str(t).lower() for t in
+                                  (a.get("secondaryTypes") or [])}
+                    or self._folder_names_gap(name, alb, a)):
+                continue
+            tracks = self.lidarr.list_tracks_for_album(int(a["id"])) or []
+            if self._lidarr_generation() != gen:
+                return None
+            if len(_present(tracks, songs)) >= hits:
+                logger.info(
+                    "audit: %s: its songs fit %r (%d), but as well %r, which "
+                    "the library holds complete -- a copy of that, not "
+                    "resolved to the gap", audios[0].parent.name[:40],
+                    str(alb.get("title"))[:44], hits, str(a.get("title"))[:44])
+                return None
         if by_files and not by_album:
             logger.info(
                 "audit: %s is PART of %r -- %d of %d file(s) are tracks of it "
