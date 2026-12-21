@@ -43,7 +43,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from cue_parser import Cue, LLMUnavailableError, parse_cue, read_cue_text
+from cue_parser import (Cue, LLMUnavailableError, file_reference,  # noqa: E501
+                        parse_cue, read_cue_text)
 from dedup_downloads import _EDITION_WORDS as _EDITION_NOISE_WORDS
 from dedup_downloads import (AUDIO_EXTS as _DOWNLOAD_AUDIO_EXTS,
                              NOT_AN_UPGRADE as _NOT_AN_UPGRADE, in_pipeline_temp,
@@ -8896,7 +8897,7 @@ class Orchestrator:
             text = self._extract_embedded_cuesheet(af)
             if not text:
                 continue
-            if not re.search(r'(?im)^\s*FILE\s+".*"', text):
+            if not any(file_reference(ln) for ln in text.splitlines()):
                 text = f'FILE "{af.name}" WAVE\n' + text
             try:
                 sidecar.write_text(text, encoding="utf-8")
@@ -9807,12 +9808,9 @@ class Orchestrator:
         file_refs: List[str] = []
         for line in cue_text.splitlines():
             s = line.strip()
-            if not s.upper().startswith("FILE "):
-                continue
-            a = s.find('"')
-            b = s.rfind('"')
-            if a != -1 and b > a:
-                file_refs.append(s[a + 1:b])
+            ref = file_reference(s)
+            if ref:
+                file_refs.append(ref)
 
         parent = cue_path.parent
         ordered: List[Path] = []

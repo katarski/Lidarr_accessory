@@ -489,8 +489,37 @@ def _msf_to_seconds(mm: int, ss: int, ff: int) -> float:
 
 def _strip_value(line: str, keyword: str) -> str:
     body = line.strip()[len(keyword):].strip()
+    # The whole quoted value, inner quotes included: 'TITLE "Say "Hi" now"'
+    # is 'Say "Hi" now' -- the first quoted run cut it to 'Say '.
+    if len(body) >= 2 and body[0] == '"' and body[-1] == '"':
+        return body[1:-1]
     m = _QUOTED_RE.search(body)
     return m.group(1) if m else body.strip().strip('"')
+
+
+# The file types a FILE line ends with.
+_FILE_TYPES = {"WAVE", "MP3", "AIFF", "BINARY", "MOTOROLA", "FLAC", "WAV"}
+
+
+def file_reference(line: str) -> Optional[str]:
+    """The file a 'FILE' line names, or None. Quoted -- from the first to the
+    LAST quote, so a name with quotes in it stays whole -- or unquoted, as the
+    CUE format allows ('FILE CDImage.flac WAVE'): every unquoted FILE line read
+    as "CUE has no FILE reference"."""
+    body = line.strip()
+    if not body.upper().startswith("FILE"):
+        return None
+    body = body[4:]
+    if not body[:1].isspace():
+        return None
+    body = body.strip()
+    a, b = body.find('"'), body.rfind('"')
+    if a != -1 and b > a:
+        return body[a + 1:b] or None
+    parts = body.rsplit(None, 1)
+    if len(parts) == 2 and parts[1].upper() in _FILE_TYPES:
+        body = parts[0]
+    return body.strip() or None
 
 
 def parse_cue_text(text: str) -> Cue:
@@ -505,10 +534,10 @@ def parse_cue_text(text: str) -> Cue:
         upper = line.upper()
 
         if upper.startswith("FILE "):
-            # FILE "source.flac" WAVE
-            m = _QUOTED_RE.search(line)
-            if m:
-                cue.audio_files.append(m.group(1))
+            # FILE "source.flac" WAVE  (or unquoted: FILE source.flac WAVE)
+            ref = file_reference(line)
+            if ref:
+                cue.audio_files.append(ref)
             continue
 
         if upper.startswith("TRACK "):
@@ -519,7 +548,13 @@ def parse_cue_text(text: str) -> Cue:
             except (IndexError, ValueError):
                 continue
             current = Track(number=num)
-            cue.tracks.append(current)
+            # A data track (an enhanced CD's 'TRACK 03 MODE1/2352') holds no
+            # audio: cut as a track it became a bogus last song running from
+            # its start to the end of the image. Its TITLE/INDEX lines still
+            # land on it, so they do not leak onto the song before it.
+            if not (len(parts) > 2
+                    and parts[2].upper().startswith(("MODE", "CDI"))):
+                cue.tracks.append(current)
             in_track_block = True
             continue
 
