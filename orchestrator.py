@@ -10927,6 +10927,77 @@ class Orchestrator:
             finally:
                 claims.release(d)
 
+    @staticmethod
+    def _albums_by_title(
+        albums: Sequence[Dict[str, Any]],
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        """An artist's albums by title key. A title held by several albums
+        lists them all. A title without its closing parenthetical ("Album
+        (Deluxe Edition)") is indexed too, so a folder without the edition tag
+        still matches -- unless an album carries that title itself."""
+        built: Dict[str, List[Dict[str, Any]]] = {}
+        bare: Dict[str, List[Dict[str, Any]]] = {}
+        for a in albums:
+            t = (a.get("title") or "").strip()
+            key = _match_key(t)
+            if not key:
+                continue
+            built.setdefault(key, []).append(a)
+            short = re.sub(r"\s*[\(\[][^)\]]+[\)\]]\s*$", "", t).strip()
+            short_key = _match_key(short) if short and short != t else ""
+            if short_key:
+                bare.setdefault(short_key, []).append(a)
+        for key, found in bare.items():
+            built.setdefault(key, found)
+        return built
+
+    def _albums_by_folder(
+        self, artist_id: int,
+    ) -> Optional[Dict[Tuple[str, str], Dict[int, int]]]:
+        """(artist folder, album folder) -> {album id: files of it Lidarr has
+        there}; None when Lidarr could not say."""
+        files = self.lidarr.list_trackfiles_for_artist(artist_id)
+        if files is None:
+            return None
+        root = self.cfg.library_root_windows
+        out: Dict[Tuple[str, str], Dict[int, int]] = {}
+        for f in files:
+            try:
+                parts = Path(self.lidarr.lidarr_to_windows(
+                    str(f.get("path") or ""))).relative_to(root).parts
+                per = out.setdefault((parts[0], parts[1]), {})
+                per[int(f["albumId"])] = per.get(int(f["albumId"]), 0) + 1
+            except Exception:  # noqa: BLE001 -- unmapped, or outside the library
+                continue
+        return out
+
+    def _album_of_folder(
+        self, albums: Sequence[Dict[str, Any]], album_dir: Path,
+        by_folder: Optional[Dict[Tuple[str, str], Dict[int, int]]],
+    ) -> Dict[str, Any]:
+        """Which of several albums of one title a library folder is: the one
+        whose files Lidarr has there, else the one released in the folder's
+        year, else the first. Taking the first for every folder, `Da Bomb
+        (2011)` was judged as the complete 1996 album -- "Lidarr's files for
+        it are in another folder" -- while the 2011 one stood at 1 of 14 with
+        13 of its files in that folder, and was searched for 8 times in two
+        days. The same for Weezer x4, Peter Gabriel, `Gladiator`."""
+        best = list(albums)
+        try:
+            key = album_dir.relative_to(self.cfg.library_root_windows).parts[:2]
+        except (TypeError, ValueError):
+            key = ()
+        here = (by_folder or {}).get(tuple(key)) or {}
+        held = {int(a["id"]): here.get(int(a["id"]), 0) for a in best}
+        if max(held.values()) > 0:
+            top = max(held.values())
+            best = [a for a in best if held[int(a["id"])] == top]
+        m = re.search(r"\(\s*((?:19|20)\d{2})\s*\)\s*$", album_dir.name)
+        if len(best) > 1 and m:
+            best = [a for a in best if str(a.get("releaseDate") or "")[:4]
+                    == m.group(1)] or best
+        return best[0]
+
     def audit_library_vs_lidarr(self) -> int:
         """
         Walk `library_root_windows` and flag album folders that Lidarr
@@ -11011,9 +11082,14 @@ class Orchestrator:
             return 0, False
 
         # Per-artist album index, lazily built when we first need it.
-        album_index_by_artist: Dict[int, Dict[str, Dict[str, Any]]] = {}
+        album_index_by_artist: Dict[int, Dict[str, List[Dict[str, Any]]]] = {}
+        # Per artist: how many of each album's files lie in each folder. Read
+        # only for an artist with several albums of one title.
+        folder_albums_by_artist: Dict[int, Optional[Dict[Any, Any]]] = {}
 
-        def _album_index(artist_id: int) -> Optional[Dict[str, Dict[str, Any]]]:
+        def _album_index(
+            artist_id: int,
+        ) -> Optional[Dict[str, List[Dict[str, Any]]]]:
             """None when Lidarr could not list the artist's albums. Its client
             answers [] then, and that was cached for the pass as "this artist
             has no albums": every album folder of it became "album not in
@@ -11032,48 +11108,35 @@ class Orchestrator:
                 return None
             if self._lidarr_generation() != gen:
                 return None
-            built: Dict[str, Dict[str, Any]] = {}
-            for a in albums:
-                t = (a.get("title") or "").strip()
-                if not t:
-                    continue
-                key = _match_key(t)
-                if key and key not in built:
-                    built[key] = a
-                # Also index by disambig'd title ("Album (Deluxe Edition)")
-                # stripped of the parenthetical, so a disk folder without
-                # the edition tag still matches.
-                bare = re.sub(r"\s*[\(\[][^)\]]+[\)\]]\s*$", "", t).strip()
-                if bare and bare != t:
-                    bare_key = _match_key(bare)
-                    if bare_key and bare_key not in built:
-                        built[bare_key] = a
+            built = self._albums_by_title(albums)
             album_index_by_artist[artist_id] = built
             return built
 
         def _album_lookup(
-            album_name: str, artist_id: int
+            album_dir: Path, artist_id: int
         ) -> Optional[Dict[str, Any]]:
             """
-            Fuzzy match against the per-artist album index. Returns the
-            matched album record (Lidarr dict) or None.
+            Fuzzy match of a library folder against the per-artist album
+            index. Returns the matched album record (Lidarr dict) or None.
             """
-            target = _match_key(album_name)
+            target = _match_key(self._strip_year_suffix(album_dir.name))
             if not target:
                 return None
             idx = _album_index(artist_id) or {}
-            rec = idx.get(target)
-            if rec is not None:
-                return rec
+            found = idx.get(target)
             # Gate substring match by length so trivially-short keys
             # (e.g. single-word eps "Fire") don't over-match.
-            if len(target) >= 4:
-                for key, candidate in idx.items():
-                    if len(key) < 4:
-                        continue
-                    if target in key or key in target:
-                        return candidate
-            return None
+            if not found and len(target) >= 4:
+                found = next((albums for key, albums in idx.items()
+                              if len(key) >= 4
+                              and (target in key or key in target)), None)
+            if not found:
+                return None
+            if len(found) > 1 and artist_id not in folder_albums_by_artist:
+                folder_albums_by_artist[artist_id] = self._albums_by_folder(
+                    artist_id)
+            return self._album_of_folder(
+                found, album_dir, folder_albums_by_artist.get(artist_id))
 
         discrepancies: List[List[str]] = []
         new_actions: List[tuple] = []  # (album_dir, row_index)
@@ -11198,7 +11261,7 @@ class Orchestrator:
                     reason = "artist not in Lidarr"
                 else:
                     album_rec = _album_lookup(
-                        album_name_guess, int(artist_rec["id"])
+                        album_dir, int(artist_rec["id"])
                     )
                     # Same song as both lossless and lossy in one folder? Keep
                     # the lossless. Cheap to check (a filename grouping) and
