@@ -1105,9 +1105,22 @@ class LidarrClient:
             return None
 
     def command_status(self, command_id: int) -> Optional[str]:
+        """queued | started | completed | failed | aborted ...; "gone" when
+        Lidarr answers 404 -- it no longer holds the command (its command
+        records live in memory: a restart or its housekeeping drops them), so
+        it will never report again; None when Lidarr gave no answer. A 404
+        read as "no answer" kept three harvest purges pending for good and
+        asked about them every pass (192 warnings in 72 h, Dec 2026)."""
         try:
             resp = self._get(f"/api/v1/command/{command_id}")
             return resp.get("status")  # queued | started | completed | failed
+        except requests.HTTPError as exc:
+            if getattr(exc.response, "status_code", None) == 404:
+                logger.info("command_status(%s): Lidarr no longer holds this "
+                            "command", command_id)
+                return "gone"
+            logger.warning("command_status(%s) failed: %s", command_id, exc)
+            return None
         except Exception as exc:
             logger.warning("command_status(%s) failed: %s", command_id, exc)
             return None
@@ -1791,6 +1804,10 @@ class LidarrClient:
                 pageSize=1000,
                 includeUnknownArtistItems="true",
             )
+        except LidarrUnavailable as exc:
+            # The outage was logged once when the breaker opened.
+            logger.debug("queue list fetch failed: %s", exc)
+            return []
         except Exception as exc:
             logger.warning("queue list fetch failed: %s", exc)
             return []
@@ -2173,6 +2190,12 @@ class LidarrClient:
         """Return every album Lidarr has under this artist."""
         try:
             return self._get("/api/v1/album", artistId=artist_id) or []
+        except LidarrUnavailable as exc:
+            # The outage was logged once when the breaker opened (_went_down);
+            # a walk over every artist meanwhile wrote this line per artist --
+            # 1,302 times in one library audit pass on 2026-12-20.
+            logger.debug("list_albums_for_artist(%s) failed: %s", artist_id, exc)
+            return []
         except Exception as exc:
             logger.warning("list_albums_for_artist(%s) failed: %s", artist_id, exc)
             return []
@@ -2187,6 +2210,9 @@ class LidarrClient:
         """
         try:
             return self._get("/api/v1/album") or []
+        except LidarrUnavailable as exc:
+            logger.debug("list_all_albums failed: %s", exc)
+            return []
         except Exception as exc:
             logger.warning("list_all_albums failed: %s", exc)
             return []
