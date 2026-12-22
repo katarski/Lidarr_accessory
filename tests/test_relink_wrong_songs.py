@@ -345,7 +345,7 @@ class Relink(unittest.TestCase):
 
     # -- songs filed crosswise
 
-    def _crosswise(self, folder=None):
+    def _crosswise(self, folder=None, other=True):
         """'One Deep River': every song plays another one of the record under
         its own name. 1 plays 2's, 2 plays 3's, 3 plays 1's; a cover version of
         no song lies beside them."""
@@ -360,7 +360,8 @@ class Relink(unittest.TestCase):
             self._sounds(p, u["title"], u["foreignRecordingId"])
             self._link(t["id"], p)
             self.names[plays] = p.name               # where song `plays` lies
-        self._sounds(self._file("14 - Hello", 300, "Hello"), "Hello", "rec-9")
+        if other:
+            self._sounds(self._file("14 - Hello", 300, "Hello"), "Hello", "rec-9")
 
     def _songs(self):
         return {i: self._of(i) for i in (1, 2, 3)}
@@ -371,15 +372,154 @@ class Relink(unittest.TestCase):
         self.assertEqual(self._songs(), self.names)
         self.assertEqual([len(s) for s in self.sent], [3])     # or none has one
 
-    def test_a_song_without_a_file_of_its_own_keeps_the_others(self):
-        """2's own file is not there: what 2 plays is 3's, but 3 gets it only
-        when 2 gets another. So nobody does."""
+    def test_an_album_without_any_other_file(self):
+        """Complete, as many files as songs: nothing to be seen by counting."""
+        self._crosswise(other=False)
+        self._audit()
+        self.assertEqual(self._songs(), self.names)
+        self.assertIn("re-linked 3 of 3", self.rows[0][-1])
+        self.rows.clear()
+        self._audit()
+        self.assertEqual((self.rows, len(self.sent)), ([], 1))
+
+    def test_a_right_album_is_no_row_of_the_report(self):
+        self.wrong.unlink()
+        self._link(1, self.right)
+        self._audit()
+        self.assertEqual((self.rows, self.sent, self.asked), ([], [], []))
+
+    def test_a_look_at_a_right_album_asks_lidarr_for_its_songs_only(self):
+        self.wrong.unlink()
+        self._link(1, self.right)
+        real, asked = self._lidarr, []
+
+        def lidarr():
+            li = real()
+            for name in ("get_album", "list_trackfiles_for_album", "unmapped_files",
+                         "list_tracks_for_album"):
+                def f(*a, _n=name, _f=getattr(li, name), **k):
+                    asked.append(_n)
+                    return _f(*a, **k)
+                setattr(li, name, f)
+            return li
+        self._lidarr = lidarr
+        self._audit()
+        self.assertEqual(asked, ["list_tracks_for_album"])
+
+    def test_a_look_lidarr_could_not_answer_is_repeated(self):
+        self._crosswise(other=False)
+        real = self._lidarr
+        for name, says in (("list_tracks_for_album", []),
+                           ("list_trackfiles_for_artist", None)):
+            def lidarr():
+                li = real()
+
+                def dead(*a):
+                    li.failure_generation += 1
+                    return says
+                setattr(li, name, dead)
+                return li
+            self._lidarr = lidarr
+            self._audit()
+            self.assertEqual(self.sent, [], name)
+        self._lidarr = real
+        self._audit()
+        self.assertEqual(self._songs(), self.names)
+
+    def test_only_so_many_albums_are_looked_into_a_pass(self):
+        self._crosswise(other=False)
+        d = self.root / "Avril" / "Two (2023)"
+        self.albums.append(self._album(2, "Two"))
+        self.tracks[2] = [self._track(21, "Avalanche", 200)]
+        self._link(21, self._file("01 - Avalanche", 200, folder=d), 2)
+        looked = []
+        real = Orchestrator._wrongly_filed
+        with mock.patch.object(Orchestrator, "_LOOKS_PER_PASS", 1), \
+                mock.patch.object(Orchestrator, "_wrongly_filed", lambda *a: (
+                    looked.append(len(a[1])), real(*a))[1]):
+            self.assertEqual(self._rounds(5), [1, 1, 1, 1, 0])
+        self.assertEqual(looked, [3])      # the others have no wrong length
+        self.assertEqual(self._songs(), self.names)
+
+    def test_a_look_that_found_nothing_holds_for_two_months(self):
+        self.wrong.unlink()
+        self._link(1, self.right)
+        read = []
+        now = time.time()
+        with mock.patch.object(Orchestrator, "_as_long_as_song",
+                               lambda s, p, t: t["id"] != 1 or read.append(1) or True):
+            for days, want in ((0, 1), (8, 1), (50, 1), (68, 2), (100, 2)):
+                with mock.patch("orchestrator.time.time",
+                                lambda: now + days * 86400):
+                    self._audit()
+                self.assertEqual(len(read), want, days)
+
+    def test_a_song_whose_own_file_is_missing_goes_on_with_a_wrong_one(self):
+        """2's own is not there (1 plays something else). 3 gets what 2 plays,
+        1 what 3 plays; 2 gets what 1 played: wrong as before, not empty."""
         self._crosswise()
         self._sounds(self.dir / self.names[2], "Bois Lie (demo)", "rec-55")
-        self.assertNotEqual(self._of(1), None)
-        self._stays()
-        self.assertEqual(self._songs(), {1: self.names[2], 2: self.names[3],
-                                         3: self.names[1]})
+        self._sounds(self.dir / self.names[2], "Avalanche", "rec-55")
+        with self.assertLogs("orchestrator", "INFO") as log:
+            self._audit()
+        self.assertEqual(self._songs(), {1: self.names[1], 3: self.names[3],
+                                         2: self.names[2]})
+        self.assertIn("'Bois Lie' gave its file", "\n".join(log.output))
+        self.assertIn("re-linked 2 of 2", self.rows[0][-1])
+        self._audit()
+        self._audit()
+        self.assertEqual(len(self.sent), 1)
+
+    def test_of_the_files_left_over_a_song_gets_the_nearest(self):
+        """B.B. King's 'My Kind of Blues': two songs give their file away, and
+        what is left over is called like one of them, 9 s too long for it."""
+        d = self.root / "Avril" / "Blues (1961)"
+        self.albums = [self._album(2, "Blues")]
+        songs = [("Fool", 100), ("Doctor", 200), ("My Fault", 300), ("Catfish", 400)]
+        self.tracks[2] = [self._track(21 + i, t, n) for i, (t, n) in enumerate(songs)]
+        plays = {21: ("Doctor", 200, "rec-22"), 22: ("My Fault", 309, "rec-0"),
+                 23: ("Catfish", 400, "rec-24"), 24: ("Train", 500, "rec-9")}
+        for n, (says, secs, rec) in plays.items():
+            p = self._file("Avril - Blues - 0%d - %s" % (n - 20, says), secs, folder=d)
+            self._sounds(p, says, rec)
+            self._link(n, p, 2)
+        self._audit()
+        self.assertEqual([self._of(n, 2)[16:-5] for n in (21, 22, 23, 24)],
+                         ["04 - Train", "01 - Doctor", "02 - My Fault", "03 - Catfish"])
+
+    def test_nothing_is_passed_on_that_may_not_be_linked(self):
+        """Without a file left over that may go to 2, 3 cannot have 2's."""
+        for how in ("quality unknown", "in another artist's folder", "two songs' file"):
+            with self.subTest(how):
+                self.setUp()
+                self._crosswise()
+                one = self.dir / self.names[2]                  # what 1 plays
+                if how == "in another artist's folder":
+                    far = self.root / "Other" / "Album" / one.name
+                    far.parent.mkdir(parents=True)
+                    one.rename(far)
+                    self._link(1, far)
+                    one = far
+                self._sounds(one, "Avalanche", "rec-55")
+                if how == "quality unknown":
+                    self.quality[one.name] = {"quality": {"id": 0}}
+                elif how == "two songs' file":
+                    self.tracks[1].append(dict(self._track(4, "Encore", 163),
+                                               trackFileId=self.tracks[1][0]["trackFileId"]))
+                was = self._songs()
+                self._audit()
+                self.assertEqual((self.sent, self._songs()), ([], was))
+
+    def test_a_file_two_songs_share_is_not_taken(self):
+        """'Encore' plays 2's own file, too, and is as long: it may be right."""
+        self._crosswise()
+        one = self.dir / self.names[2]
+        self.tracks[1].append(dict(self._track(4, "Encore", 163),
+                                   trackFileId=self.tracks[1][0]["trackFileId"]))
+        free = self._sounds(self._file("15 - Hello", 185), "Love Sux", "rec-3")
+        self._audit()
+        self.assertEqual(dict(self._songs(), **{"4": self._of(4)}), {
+            1: self.names[1], 2: self.names[3], 3: free.name, "4": one.name})
 
     def test_a_free_file_under_another_name_ends_the_chain(self):
         self._crosswise()
@@ -395,31 +535,38 @@ class Relink(unittest.TestCase):
         self._audit()
         self.assertEqual(self._songs(), {**self.names, 1: free.name})
 
-    def test_crosswise_is_said_only_when_certain(self):
-        for how in ("another take of the song", "not known", "AcoustID off",
-                    "a recording twice on the release", "quality unknown",
-                    "in another artist's folder", "the id under another title"):
+    def test_a_song_that_may_have_its_own_file_is_left_alone(self):
+        """1 may be right: it keeps its file, and nobody is given that one."""
+        for how in ("another take of the song", "not known", "no title",
+                    "a recording twice on the release"):
             with self.subTest(how):
                 self.setUp()
-                self._crosswise(self.root / "Other" / "Album" if
-                                how == "in another artist's folder" else None)
+                self._crosswise()
                 one = self.dir / self.names[2]                  # what 1 plays
                 if how == "another take of the song":
                     self._sounds(one, "Cannonball", "rec-2")
                 elif how == "not known":
                     self.sounds.pop(one)
-                elif how == "AcoustID off":
-                    self.acoustid_on = False
-                elif how == "a recording twice on the release":
+                elif how == "no title":
+                    self._sounds(one, "", "rec-2")
+                else:
                     self.tracks[1].append(dict(self._track(4, "Encore", 139),
                                                foreignRecordingId="rec-1"))
-                elif how == "quality unknown":
-                    self.quality[one.name] = {"quality": {"id": 0}}
-                elif how == "the id under another title":
-                    self._sounds(one, "Hello", "rec-2")
-                was = self._songs()
                 self._audit()
-                self.assertEqual((self.sent, self._songs()), ([], was))
+                self.assertEqual(self._songs(), {1: one.name, 2: self.names[1],
+                                                 3: self.names[3]})
+
+    def test_the_recording_under_another_title_is_not_the_song(self):
+        self._crosswise()
+        free = self._sounds(self._file("15 - Encore", 163), "Encore", "rec-2")
+        self.sounds.pop(self.dir / self.names[2])
+        self._audit()
+        self.assertNotIn(free.name, self._songs().values())
+
+    def test_without_acoustid_nothing_is_judged(self):
+        self._crosswise()
+        self.acoustid_on = False
+        self._stays()
 
     def test_a_filed_file_nobody_knows_stays(self):
         self.right.unlink()

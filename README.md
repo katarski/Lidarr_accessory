@@ -184,6 +184,9 @@ of this before it is grabbed:
 - **The album has to be named, not just the artist.** At the artist scope a
   long artist name alone could carry the score, so any album answered for any
   gap: searching *The East Bay Sessions* grabbed *All Star Multitrack*.
+- **A release named after an album you have complete is passed over** when it does
+  not name the gap: the 25th anniversary edition of *Jagged Little Pill* is not
+  its cast recording, however alike the titles are.
 - **A discography must be the artist's own**, judged on its first credit — a
   guest appearance is not a discography.
 - **Dead swarms are rejected.** No file list inside the metadata wait means no
@@ -445,9 +448,11 @@ pass, 0 = off; the passes go on until nothing is left, though nothing changes on
 disk). Where names do not settle it, AcoustID does: the wrong file bears the
 song's name (Lidarr renames it so after a wrong link), the right one only nearly,
 several fit, or the songs of an album play one another. Then the right file must
-be known as the song's own recording, and one that another song has goes only when
-that song gets its own in the same import. Without AcoustID such songs stay as
-they are. No file is moved or deleted; Lidarr rewrites the linked file's tags, as
+be known as the song's own recording. One that another song has goes to its song
+only when that other song gets a file in the same import: its own, or when that is
+not in the folder one that is left over (it plays another song before and after).
+Albums without a spare file are looked into too, 300 a pass. Without AcoustID such
+songs stay as they are. No file is moved or deleted; Lidarr rewrites the linked file's tags, as
 it does for every file it links. Songs that play a file in an old
 `_superseded_by_lossless` folder get their lossless one the same way.
 

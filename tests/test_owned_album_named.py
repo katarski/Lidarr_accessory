@@ -79,8 +79,8 @@ class OwnedAlbumNamed(unittest.TestCase):
 
     def test_a_discography_is_judged_by_what_it_fills(self):
         got = self.o._rank_artist_releases(
-            [_rel("Alanis Morissette - Jagged Little Pill, Discography "
-                  "(1995-2020) 12 albums [FLAC]", "g2", artistName=A)],
+            [_rel("Alanis Morissette - Discography (12 albums) - Jagged "
+                  "Little Pill - 1995-2020 [FLAC]", "g2", artistName=A)],
             A, [(CAST, 23, 13328)], [], artist_id=27)
         self.assertEqual(len(got), 1)
 
