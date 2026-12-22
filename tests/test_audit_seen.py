@@ -66,6 +66,33 @@ class AuditRemembersWhatItDid(unittest.TestCase):
             _orch(root, state, touched, rows).audit_library_vs_lidarr()
             self.assertGreater(len(touched), n)
 
+    def test_an_album_with_files_is_never_filed_by_position(self):
+        # The Postal Service / Give Up: disc 1 at the top, disc 2 below, the
+        # release has as many tracks as there are files -- in another order.
+        with tempfile.TemporaryDirectory() as tmp, \
+                tempfile.TemporaryDirectory() as state:
+            album = Path(tmp) / "Music" / "Artist" / "Album"
+            for n in ("a.flac", "b.flac", "CD 2/a.flac", "CD 2/b.flac", "CD 2/c.flac"):
+                (album / n).parent.mkdir(parents=True, exist_ok=True)
+                (album / n).write_bytes(b"x")
+            touched, rows, by_title = [], [], []
+            o = _orch(Path(tmp) / "Music", state, touched, rows)
+            o._positional_release = lambda *a: (1, [{"id": i} for i in range(5)], 1)
+            o.lidarr.manual_import_positional = (
+                lambda *a: touched.append("position") or 5)
+            o._import_library_folder_by_tracknumber = (
+                lambda rec, aid, audios: by_title.append(len(audios)) or 77)
+            o.audit_library_vs_lidarr()
+            self.assertNotIn("position", touched)
+            self.assertEqual(by_title, [5])
+            # An album without any file still is (Voces8 / Twenty).
+            empty = dict(ALBUM, statistics={"trackFileCount": 0, "totalTrackCount": 5})
+            o.lidarr.list_albums_for_artist = lambda aid: [empty]
+            o.lidarr.get_album = lambda i: empty
+            (Path(state) / "r.seen.json").unlink()
+            o.audit_library_vs_lidarr()
+            self.assertIn("position", touched)
+
     def test_rewritten_tags_are_no_change(self):
         # Don Davis / The Matrix Revolutions: the audit's refresh makes Lidarr
         # rewrite the tags, so every file is newer on the next pass.

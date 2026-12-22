@@ -11665,7 +11665,17 @@ class Orchestrator:
                             # case where 32 files match 32 tracks but
                             # Lidarr's fuzzy matcher rejects all pairings
                             # (different title spellings, durations, etc.).
-                            if not importable and album_rec is not None:
+                            # Never for an album that holds files: position
+                            # says nothing about which of them are filed. A
+                            # folder with its first disc at the top and its
+                            # second below sorts the second one first (Postal
+                            # Service, 'Give Up'), one with a song in two
+                            # formats shifts every song after it
+                            # ('Gladiator'), and a file sent onto a filled
+                            # track replaces what is there. The step below
+                            # fills only the empty tracks, by title.
+                            if (not importable and album_rec is not None
+                                    and not _under):
                                 album_id = int(album_rec["id"])
                                 # Exact release and its rows, decided before
                                 # any write (_positional_release).
