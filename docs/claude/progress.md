@@ -2,6 +2,13 @@
 
 Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest first, unchanged. Commit ids are DANIEL's or the scratch clone's as each entry says.
 
+## 2026-12-22 02:57 Deployed: guard-20261222-bughunt2 (26902c6)
+
+- The audit files only onto empty tracks of an album that holds files, by title and (library files) by length within 5 s; never by position there, never a file Lidarr holds for another album; a version spelt out in a title stands above its number; a match carried over from another release never replaces a filed song; repeated-search and SearXNG-down fixes N4, N10, N11.
+- Before the deploy: suite 830/830; replay on the live data, 555 audit rows, 217 download folders, 474 searches: 39 + 5 + 2 decisions differ, all judged right. The replay stopped the first approved state (c9697e5): it would have filed Give Up, Gladiator, Life Happens and others onto wrong or filled tracks (fixed in 813a6ce, af4e35e, 91594f5, 33549c4, 328451c).
+- Not covered by the replay: the release switch (test only), folders remembered by the audit (judged again after 7 days), language model answers, real grabs.
+- Undo: `git archive 0e1b273` into /tmp/cue_test on Park, `sh /tmp/cue_test/tools/deploy.sh guard-20261222-undo`, then `git revert -m 1 26902c6`.
+
 ## 2026-12-21 23:22 First live harvest pass on guard-20261221-bughunt: clean
 
 - 23:21:23: the three stuck purges (commands 520878, 550416, 550417) are settled ("Lidarr no longer holds import command ... judged by the files"). Macy Gray '2007 - Big' keeps its folder: "every track is filed, but the submitted files are still in the source -- nothing purged". No Traceback or ERROR since the deploy.
