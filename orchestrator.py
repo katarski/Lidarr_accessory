@@ -18102,7 +18102,10 @@ class Orchestrator:
     _NON_ALBUM_TITLE_RE = re.compile(
         r"(?i)\b(?:re-?mix(?:es|ed)?|mixe[sd]|megamix|dj[\s-]?(?:mix|set)|"
         r"mixtape|in\s+the\s+mix|club\s+mix(?:es)?|radio\s+(?:top|show|edits?)|"
-        r"a\s+state\s+of\s+trance|live\s+(?:at|in|from|on)|b-sides|"
+        r"a\s+state\s+of\s+trance|live\s+(?:at|in|from|on)|"
+        # 'Prince - Live 1991-1993', one record of 14 songs, was grabbed as a
+        # discography of three years (22 Dec 2026). Not 'Studio & Live 1978-93'.
+        r"(?<!& )(?<!\+ )(?<!and )live\s+(?:19|20)\d\d|b-sides|"
         r"bootlegs?|karaoke|instrumentals)\b|\blive\s*@|[(\[]\s*live\s*[)\]]")
     # Lidarr / MusicBrainz types the owner's metadata profile leaves out
     # (it keeps Album, Studio and Soundtrack).
