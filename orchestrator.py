@@ -8072,6 +8072,16 @@ class Orchestrator:
                 k = norm_title(name or "")
                 if k and not self._GENERIC_TITLE_RE.match(k) and k not in out:
                     out.append(k)
+            # A number the file is TAGGED with is its title when a song of the
+            # release is called that -- unless it is the file's own track
+            # number. Chic's '26' and '0=2' of 'Omar Rodriguez Lopez & John
+            # Frusciante' stayed missing from complete downloads: '26' says
+            # nothing (above), and '07 26' read as a song the release has not.
+            tag = str(self._tag_title(p) or "").strip()
+            k = norm_title(tag)
+            if (k.isdecimal() and k in keyed and k not in out and not (
+                    tag.isdecimal() and int(tag) == self._tag_disc_and_track(p)[1])):
+                out.insert(0, k)
             return out
 
         def title_match(keys: List[str]) -> List[str]:
