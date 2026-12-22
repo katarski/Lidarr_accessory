@@ -6895,6 +6895,61 @@ class Orchestrator:
             kind = ""
         return f"rejected by the pipeline before ({kind})" if kind else ""
 
+    # A release taken for an album is not taken for it again within this time.
+    # A rejected one is remembered for good (above); an ACCEPTED one that did
+    # not fill the album was forgotten: 12 hours later it was the best match
+    # again and "ACCEPTED" again, for ever, and nothing after it on the list
+    # was ever tried. 30 of 87 releases in the 72 hours to 22 Dec 2026, up to
+    # four times each ('Machines of Our Disgrace (Single Edits)', in the
+    # client since the 19th; 'The Double Album'; 'Alone in the Dark').
+    _HAD_TTL = 30 * 86400
+
+    @staticmethod
+    def _had_key(raw: Dict[str, Any]) -> str:
+        from release_memory import title_key
+        return title_key(raw.get("title")) or str(raw.get("guid") or "")
+
+    def _note_had(self, st: Dict[str, Any], raw: Dict[str, Any], gap) -> None:
+        """Note in a search state that release `raw` was taken when `gap` was
+        missing: a number of songs (album), or the ids of albums (artist)."""
+        now = time.time()
+        had = {k: v for k, v in (st.get("had") or {}).items()
+               if now - float(v[0]) < self._HAD_TTL}
+        had[self._had_key(raw)] = [now, gap]
+        st["had"] = had
+
+    def _had_before(self, st: Dict[str, Any], raw: Dict[str, Any], gap) -> str:
+        """Why release `raw` is not taken again, or ''. Taken again when more
+        is missing now than was then: files were lost, or an album is new."""
+        v = (st.get("had") or {}).get(self._had_key(raw))
+        if not v or time.time() - float(v[0]) >= self._HAD_TTL:
+            return ""
+        more = (set(gap) - set(v[1]) if isinstance(gap, list) else gap > v[1])
+        return "" if more else "taken for it on %s, and this is still missing" % (
+            time.strftime("%d %b", time.localtime(float(v[0]))))
+
+    def _drop_had(self, label: str, releases, st: Dict[str, Any],
+                  gap) -> List[Dict[str, Any]]:
+        """`releases` without those taken before (_had_before)."""
+        out: List[Dict[str, Any]] = []
+        gone: List[str] = []
+        for raw in releases or []:
+            why = self._had_before(st, raw, gap)
+            if why:
+                gone.append(f"{raw.get('title')} [{why}]")
+            else:
+                out.append(raw)
+        if gone:
+            logger.info("interactive search: %s -- passed over %d release(s): "
+                        "%s", label, len(gone), "; ".join(gone[:3])
+                        + (" ..." if len(gone) > 3 else ""))
+        return out
+
+    @staticmethod
+    def _songs_missing(alb: Dict[str, Any]) -> int:
+        return (int((alb.get("statistics") or {}).get("trackCount") or 0)
+                - _album_track_file_count(alb))
+
     def _reap_note(self, thash: Any, single: bool = True) -> str:
         """The message suffix for a torrent a discard removed with a blocklist:
         "blocklisted" only when Lidarr's blocklist really took it."""
@@ -15727,7 +15782,9 @@ class Orchestrator:
         if not results:
             return False
 
-        cands = self._rank_releases(results, artist, album,
+        gap = self._songs_missing(alb)
+        cands = self._rank_releases(self._drop_had(label, results, st, gap),
+                                    artist, album,
                                     st.get("blocklisted") or [], album_rec=alb)
         if not cands:
             return False
@@ -15785,6 +15842,8 @@ class Orchestrator:
             self._note_grab(thash, cand.get("guid"), cand.get("title"))
             verdict, info = self._verify_torrent(
                 qbt, thash, expected, label, album_id=aid)
+            if not verdict.startswith("reject:"):
+                self._note_had(st, cand, gap)     # accepted, or unsure
             if verdict == "accept":
                 started = qbt.ensure_started(thash)
                 logger.info(
@@ -15826,9 +15885,10 @@ class Orchestrator:
                         "search; not an attempt, tried again when it answers",
                         label)
             return None
+        gap = self._songs_missing(alb)
         cands = self._rank_releases(
-            releases, artist, album, st.get("blocklisted") or [],
-            album_rec=alb)
+            self._drop_had(label, releases, st, gap), artist, album,
+            st.get("blocklisted") or [], album_rec=alb)
         if not cands:
             logger.info(
                 "interactive search: %s -- no torrent candidates", label)
@@ -15911,6 +15971,7 @@ class Orchestrator:
                 logger.warning(
                     "interactive search: %s -- grabbed but no queue hash "
                     "appeared; leaving it to download", label)
+                self._note_had(st, cand, gap)
                 return True
             self.record_grab_target(
                 thash, aid,
@@ -15919,6 +15980,8 @@ class Orchestrator:
             self._note_grab(thash, guid, cand.get("title"))
             verdict, info = self._verify_torrent(
                 qbt, thash, expected, label, album_id=aid)
+            if not verdict.startswith("reject:"):
+                self._note_had(st, cand, gap)     # accepted, or unsure
             if verdict == "accept":
                 started = True
                 if qbt is not None:
@@ -16423,7 +16486,8 @@ class Orchestrator:
 
     def _try_artist_fill(self, artist_id: int, artist_name: str,
                          missing: List[Tuple[str, int, int]],
-                         blocklisted: List[str], qbt) -> Optional[bool]:
+                         blocklisted: List[str], qbt,
+                         st: Optional[Dict[str, Any]] = None) -> Optional[bool]:
         """
         Artist-level: search the artist scope and grab whatever best fills the
         MISSING albums -- a discography/collection (verified by album-folder
@@ -16447,8 +16511,11 @@ class Orchestrator:
             logger.info("interactive search: %s -- Lidarr failed during the "
                         "artist search; not an attempt", artist_name)
             return None
+        st = {} if st is None else st
+        gap = sorted(int(m[2]) for m in missing)
         cands = self._rank_artist_releases(
-            found, artist_name, missing, blocklisted, artist_id=artist_id)
+            self._drop_had(artist_name, found, st, gap), artist_name, missing,
+            blocklisted, artist_id=artist_id)
         if not cands:
             return False
         if cfg.interactive_search_dry_run:
@@ -16500,6 +16567,7 @@ class Orchestrator:
                 logger.warning(
                     "interactive search: %s -- grabbed %s but no queue hash; "
                     "leaving it to download", artist_name, kind)
+                self._note_had(st, cand, gap)
                 return True
             self._note_grab(thash, guid, cand.get("title"))
             if cand.get("_is_disco"):
@@ -16515,6 +16583,8 @@ class Orchestrator:
                     qbt, thash, int(exp or 0), artist_name,
                     album_id=(m[2] if len(m) > 2 else None))
                 detail = f"{(info or {}).get('audio_count', '?')} audio"
+            if not verdict.startswith("reject:"):
+                self._note_had(st, cand, gap)     # accepted, or unsure
             if verdict == "accept":
                 if qbt is not None:
                     # Force active regardless of source (backlog #10 follow-up).
@@ -16815,7 +16885,7 @@ class Orchestrator:
             try:
                 res = self._try_artist_fill(art_id, name, missing_info,
                                             ast.setdefault("blocklisted", []),
-                                            qbt)
+                                            qbt, ast)
             except Exception as exc:  # noqa: BLE001
                 logger.exception(
                     "interactive search: artist %s fill failed: %s", art_id, exc)
