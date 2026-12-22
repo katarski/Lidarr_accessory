@@ -132,7 +132,7 @@ class Relink(unittest.TestCase):
             setattr(li, name, f)
         return li
 
-    def _audit(self, **cfg):
+    def _orch(self, **cfg):
         o = Orchestrator.__new__(Orchestrator)
         o.cfg = SimpleNamespace(
             library_root_windows=self.root, library_audit_report_file=self.report,
@@ -152,6 +152,10 @@ class Relink(unittest.TestCase):
         o._audio_duration_seconds = lambda p: float(part(p, 0) or 0) or None
         o._tag_title = lambda p: part(p, 1)
         o._tag_is_lidarrs = lambda p, ts: part(p, 2) in [t["foreignTrackId"] for t in ts]
+        return o
+
+    def _audit(self, **cfg):
+        o = self._orch(**cfg)
         before = sorted(p for p in self.root.rglob("*") if p.is_file())
         out = o.audit_library_vs_lidarr()
         self.assertEqual(sorted(p for p in self.root.rglob("*") if p.is_file()), before)
@@ -395,6 +399,88 @@ class Relink(unittest.TestCase):
         self.assertEqual(self._of(21, 2), "02 - Bite Me.flac")
         self._audit()
         self.assertEqual(self._of(21, 2), second.name)
+
+    def _rounds(self, n, o=None):
+        """n rounds of the audit's loop in one run of the program: 1 for one
+        that walked the library, 0 for one that skipped it as unchanged."""
+        o = o or self._orch(library_audit_relink_albums=self.per_pass,
+                            library_audit_skip_unchanged=True)
+        real, walked = o.audit_library_vs_lidarr, []
+        o.audit_library_vs_lidarr = lambda: walked.append(1) or real()
+        out = []
+        for _ in range(n):
+            walked.clear()
+            o.maybe_audit_library()
+            out.append(len(walked))
+        return out
+
+    def test_the_next_album_follows_though_nothing_changed_on_disk(self):
+        second, self.per_pass = self._second_album(), 1
+        self.assertEqual(self._rounds(2), [1, 1])
+        self.assertEqual((self._of(1), self._of(21, 2)),
+                         (self.right.name, second.name))
+        # looked into once more, then the library is done with
+        self.assertEqual(len(self.sent), 2)
+
+    def test_the_walks_end_when_nothing_is_left_to_link(self):
+        for limit, want in ((1, [1, 1, 0, 0]), (3, [1, 1, 0, 0]),
+                            (0, [1, 0, 0, 0])):
+            with self.subTest(limit):
+                self.setUp()
+                self.per_pass = limit
+                self.assertEqual(self._rounds(4), want)
+        self.setUp()
+        self._second_album()
+        self.per_pass = 1
+        self.assertEqual(self._rounds(5), [1, 1, 1, 0, 0])
+
+    def test_a_library_recorded_before_the_restart_is_walked_again(self):
+        second, self.per_pass = self._second_album(), 1
+        o = self._orch(library_audit_relink_albums=1,
+                       library_audit_skip_unchanged=True)
+        o._audit_save_state(signature=o._library_signature())
+        self.assertEqual(self._rounds(2, o), [1, 1])
+        self.assertEqual(self._of(21, 2), second.name)
+
+    def test_what_went_wrong_is_not_tried_again_every_interval(self):
+        self._second_album()
+        real = self._import
+
+        def loses(files):
+            cmd = real(files)
+            self.tracks[1][2]["trackFileId"] = 0
+            return cmd
+        self._import = loses
+        with self.assertLogs("orchestrator", "ERROR"):
+            self.assertEqual(self._rounds(2), [1, 0])
+        for step in ("_empty_old_quarantine", "_lossless_under_another_number"):
+            self.setUp()
+            o = self._orch(library_audit_relink_albums=1,
+                           library_audit_skip_unchanged=True)
+            setattr(o, step, mock.Mock(side_effect=RuntimeError("fewer songs")))
+            self.assertEqual(self._rounds(2, o), [1, 0], step)
+            self.assertEqual(self.sent, [], step)
+
+    def test_a_step_at_its_limit_has_more_to_do(self):
+        self.wrong.write_text("139|Cannonball|ft-1")          # nothing to link
+        for says, want in (("deferred (per-pass limit)", [1, 1]),
+                           ("deferred (a download of this album is open)", [1, 0])):
+            o = self._orch(library_audit_relink_albums=1,
+                           library_audit_skip_unchanged=True)
+            o._switch_to_fitting_release = lambda *a, **k: says
+            self.assertEqual(self._rounds(2, o), want, says)
+
+        def empties(n):
+            def step(aid, d, held, seen, songs, folders):
+                folders[0] = max(0, folders[0] - n)
+                return ""
+            return step
+        for n, want in ((Orchestrator._OLD_QUARANTINES_PER_PASS, [1, 1]),
+                        (1, [1, 0])):
+            o = self._orch(library_audit_relink_albums=1,
+                           library_audit_skip_unchanged=True)
+            o._empty_old_quarantine = empties(n)
+            self.assertEqual(self._rounds(2, o), want, n)
 
     def test_a_link_lidarr_takes_back_is_sent_again_after_a_week_only(self):
         self._audit()

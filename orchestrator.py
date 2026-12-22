@@ -6392,7 +6392,7 @@ class Orchestrator:
             except OSError as exc:
                 logger.warning("prefer-lossless: %s stays: %s", d, exc)
         left = [p for p in aside if p.exists()]
-        if left:
+        if left or any(d.is_dir() for d in olds):
             seen[key] = [self._names_signature(album_dir, left), 0, time.time(),
                          "%d file(s) stay" % len(left)]
         return ("%d song(s) played a file put aside; %d of %d file(s) hidden "
@@ -8284,7 +8284,7 @@ class Orchestrator:
         have = sum(map(bool, after.values()))
         gone = [p.name for x in found for p in x[1:] if not p.exists()]
         if have < had or gone:
-            budget[0] = 0                    # no other album this pass
+            budget[0] = -1                   # no other album this pass
             logger.error(
                 "audit: re-linking in %r (%s) left %d of %d filed song(s), "
                 "files no longer on disk: %s -- no more of it this pass",
@@ -11920,6 +11920,14 @@ class Orchestrator:
         if not complete:
             return result
         self._library_audit_ran = True
+        # Nor may a pass that left work for the next one: a re-link changes
+        # nothing on disk. On 22 Dec 2026 the first of 21 albums got its
+        # lossless files at 19:15, and with that pass recorded none followed.
+        # The old signature goes too, it may be this library's.
+        if getattr(self, "_audit_work_waits", False):
+            logger.info("Library audit: more to do -- the next pass walks again")
+            self._audit_save_state(signature="")
+            return result
         # Store the POST-audit signature (the audit may have added albums),
         # so a follow-up cycle with nothing new correctly skips.
         post = self._library_signature()
@@ -12068,10 +12076,13 @@ class Orchestrator:
         in_act_mode = first_run_done
         audit_seen = self._audit_seen_load()
         deluxe_budget = [self._DELUXE_PER_PASS]
-        relink_budget = [int(getattr(
-            self.cfg, "library_audit_relink_albums", 0) or 0)]
+        # [albums left this pass]; -1 once one of these steps went wrong
+        relink_limit = int(getattr(
+            self.cfg, "library_audit_relink_albums", 0) or 0)
+        relink_budget = [relink_limit]
         record_budget = [self._RECORDS_PER_PASS]
         folder_budget = [self._OLD_QUARANTINES_PER_PASS]
+        self._audit_work_waits = False
 
         logger.info(
             "Library audit starting: root=%s mode=%s report=%s acted_so_far=%d",
@@ -12294,7 +12305,7 @@ class Orchestrator:
                             logger.warning("audit: %s in %s: %s -- no more of "
                                            "it this pass", self.OLD_QUARANTINE_DIR,
                                            album_dir, exc)
-                            relink_budget[0] = folder_budget[0] = 0
+                            relink_budget[0] = folder_budget[0] = -1
                             done = "not finished"
                         if done:
                             logger.info("audit: %s -- %s", album_dir, done)
@@ -12321,7 +12332,7 @@ class Orchestrator:
                             logger.warning("audit: lossless files under other "
                                            "numbers in %s: %s -- no more of it "
                                            "this pass", album_dir, exc)
-                            relink_budget[0] = 0
+                            relink_budget[0] = -1
                             done = "not finished"
                         if done:
                             logger.info("audit: %s -- %s", album_dir, done)
@@ -12879,6 +12890,12 @@ class Orchestrator:
         lidarr_failed = self._lidarr_generation() != gen0
         complete = not (unlisted or unreadable or busy or failed
                         or lidarr_failed)
+        # An album that was re-linked is looked into once more, and a step that
+        # came to its limit has more to do. Not after one that went wrong: it
+        # would go wrong again every interval.
+        self._audit_work_waits = (
+            0 <= relink_budget[0] < relink_limit or folder_budget[0] == 0
+            or any(str(d[-1]).endswith("(per-pass limit)") for d in discrepancies))
         if not complete:
             logger.info(
                 "Library audit: pass incomplete (%d artist(s) Lidarr could not "

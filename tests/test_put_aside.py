@@ -498,6 +498,17 @@ class PutAside(unittest.TestCase):
         self.assertEqual(self._empty(), "")
         self.assertEqual((len(self.li.sent), self.li.renamed), (1, []))
 
+    def test_an_old_folder_that_cannot_go_is_not_emptied_every_pass(self):
+        """Each time it costs one of the pass's folders, and a pass that came
+        to that limit is followed by another."""
+        (self.dir / OLD).mkdir()
+        with mock.patch.object(Path, "rmdir", side_effect=OSError("busy")), \
+                self.assertLogs(orchestrator.logger, "WARNING"):
+            self._empty()
+        self.assertEqual(self.folders, [9])
+        self.assertEqual(self._empty(), "")
+        self.assertEqual(self.folders, [9])
+
     def test_an_album_without_the_old_folder_costs_nothing(self):
         self._file("01 - Song.flac", 200, track=self._track(1))
         self.li.list_trackfiles_for_artist = lambda a: self.fail("asked")
