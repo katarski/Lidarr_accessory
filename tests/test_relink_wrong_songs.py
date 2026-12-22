@@ -49,6 +49,7 @@ class Relink(unittest.TestCase):
         self.fitted, self.per_pass, self.takes = [], 3, True
         self.act = True
         self.sounds, self.asked, self.acoustid_on = {}, [], True
+        self.quality = {}
 
     def _album(self, i, title):
         return {"id": i, "title": title, "releaseDate": "2022-01-01"}
@@ -81,8 +82,10 @@ class Relink(unittest.TestCase):
 
     def _linked(self, album=None):
         ids = {t["trackFileId"] for ts in self.tracks.values() for t in ts}
-        return [{"id": i, "path": p, "albumId": a} for i, (p, a) in
-                self.files.items() if i in ids and album in (None, a)]
+        return [{"id": i, "path": p, "albumId": a,
+                 "quality": self.quality.get(Path(p).name, FLAC)}
+                for i, (p, a) in self.files.items()
+                if i in ids and album in (None, a)]
 
     def _unmapped(self):
         """/trackfile?unmapped=true: no track of any artist has them."""
@@ -339,6 +342,106 @@ class Relink(unittest.TestCase):
                     self._sounds(p, "Cannonball", "rec-1")
                 self._audit()
                 self.assertEqual(self._of(1), best.name)
+
+    # -- songs filed crosswise
+
+    def _crosswise(self, folder=None):
+        """'One Deep River': every song plays another one of the record under
+        its own name. 1 plays 2's, 2 plays 3's, 3 plays 1's; a cover version of
+        no song lies beside them."""
+        self.wrong.unlink()
+        self.right.unlink()
+        self.names = {}
+        for t, plays in ((1, 2), (2, 3), (3, 1)):
+            t, u = self.tracks[1][t - 1], self.tracks[1][plays - 1]
+            p = self._file("Avril - Sux - 0%d - %s" % (t["id"], t["title"]),
+                           u["duration"] // 1000, t["title"], t["foreignTrackId"],
+                           folder=folder if t["id"] == 2 else None)
+            self._sounds(p, u["title"], u["foreignRecordingId"])
+            self._link(t["id"], p)
+            self.names[plays] = p.name               # where song `plays` lies
+        self._sounds(self._file("14 - Hello", 300, "Hello"), "Hello", "rec-9")
+
+    def _songs(self):
+        return {i: self._of(i) for i in (1, 2, 3)}
+
+    def test_songs_filed_crosswise_get_their_own(self):
+        self._crosswise()
+        self._audit()
+        self.assertEqual(self._songs(), self.names)
+        self.assertEqual([len(s) for s in self.sent], [3])     # or none has one
+
+    def test_a_song_without_a_file_of_its_own_keeps_the_others(self):
+        """2's own file is not there: what 2 plays is 3's, but 3 gets it only
+        when 2 gets another. So nobody does."""
+        self._crosswise()
+        self._sounds(self.dir / self.names[2], "Bois Lie (demo)", "rec-55")
+        self.assertNotEqual(self._of(1), None)
+        self._stays()
+        self.assertEqual(self._songs(), {1: self.names[2], 2: self.names[3],
+                                         3: self.names[1]})
+
+    def test_a_free_file_under_another_name_ends_the_chain(self):
+        self._crosswise()
+        self._sounds(self.dir / self.names[2], "Avalanche", "rec-55")
+        free = self._sounds(self._file("15 - Dare to Love Me", 163), "Bois Lie", "rec-2")
+        self._audit()
+        self.assertEqual(self._songs(), {**self.names, 2: free.name})
+
+    def test_a_free_file_comes_before_one_a_song_has(self):
+        self._crosswise()
+        free = self._sounds(self._file("15 - Dare to Love Me", 139, ext=".mp3"),
+                            "Cannonball", "rec-1")
+        self._audit()
+        self.assertEqual(self._songs(), {**self.names, 1: free.name})
+
+    def test_crosswise_is_said_only_when_certain(self):
+        for how in ("another take of the song", "not known", "AcoustID off",
+                    "a recording twice on the release", "quality unknown",
+                    "in another artist's folder", "the id under another title"):
+            with self.subTest(how):
+                self.setUp()
+                self._crosswise(self.root / "Other" / "Album" if
+                                how == "in another artist's folder" else None)
+                one = self.dir / self.names[2]                  # what 1 plays
+                if how == "another take of the song":
+                    self._sounds(one, "Cannonball", "rec-2")
+                elif how == "not known":
+                    self.sounds.pop(one)
+                elif how == "AcoustID off":
+                    self.acoustid_on = False
+                elif how == "a recording twice on the release":
+                    self.tracks[1].append(dict(self._track(4, "Encore", 139),
+                                               foreignRecordingId="rec-1"))
+                elif how == "quality unknown":
+                    self.quality[one.name] = {"quality": {"id": 0}}
+                elif how == "the id under another title":
+                    self._sounds(one, "Hello", "rec-2")
+                was = self._songs()
+                self._audit()
+                self.assertEqual((self.sent, self._songs()), ([], was))
+
+    def test_a_filed_file_nobody_knows_stays(self):
+        self.right.unlink()
+        self._sounds(self._file("15 - Avalanche", 139), "Cannonball", "rec-1")
+        for says in (None, "", "Cannonball"):
+            if says is not None:
+                self._sounds(self.wrong, says, "rec-77")
+            self._stays(says)
+        self._sounds(self.wrong, "Complicated", "rec-77")
+        self.report.with_suffix(".seen.json").unlink()
+        self._audit()
+        self.assertEqual(self._of(1), "15 - Avalanche.flac")
+
+    def test_two_songs_of_one_title_do_not_get_one_file(self):
+        """The take of two discs, under two recording ids."""
+        self.right.unlink()
+        self.tracks[1][1].update(title="Cannonball", duration=139000, trackFileId=0)
+        self._link(2, self._sounds(self._file("16 - Avalanche", 300), "Avalanche", "rec-8"))
+        self._sounds(self.wrong, "Complicated", "rec-77")
+        self._sounds(self._file("15 - Dare to Love Me", 139), "Cannonball", "rec-1", "rec-2")
+        self._audit()
+        self.assertEqual([len(s) for s in self.sent], [1])
 
     def test_acoustid_is_asked_only_in_doubt(self):
         self._audit()

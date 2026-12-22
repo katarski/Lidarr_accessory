@@ -8123,15 +8123,8 @@ class Orchestrator:
             return [k for k in map(whole, got)
                     if k and not self._GENERIC_TITLE_RE.match(k)]
 
-        def off_by(p: Path, t: Dict[str, Any]) -> Optional[float]:
-            secs = self._audio_duration_seconds(p)
-            want = float(t.get("duration") or 0) / 1000.0
-            return abs(secs - want) if secs and want else None
-
         def as_long(t: Dict[str, Any], files: Sequence[Path]) -> List[Path]:
-            offs = [(p, off_by(p, t)) for p in files]
-            return [p for p, off in offs
-                    if off is not None and off <= self._WRONG_LENGTH]
+            return [p for p in files if self._as_long_as_song(p, t)]
 
         def like(title: str, said: Sequence[str]) -> bool:
             return any(difflib.SequenceMatcher(None, k, title).ratio() >= 0.88
@@ -8144,8 +8137,7 @@ class Orchestrator:
             wrong = filed.get(int(t.get("trackFileId") or 0))
             if wrong is None or not title or titles.count(title) > 1:
                 continue
-            off = off_by(wrong, t)
-            if off is None or off <= self._WRONG_LENGTH:
+            if self._as_long_as_song(wrong, t) is not False:
                 continue
             said = named(wrong)
             if not self._tag_is_lidarrs(wrong, [t]):
@@ -8161,31 +8153,88 @@ class Orchestrator:
                 known = self._known_as(wrong, t) if fits else None
                 if fits and not (known and _same_song_title(
                         known.get("title"), t.get("title"))):
-                    out.append((t, wrong, min(fits, key=lambda p: (
-                        p.suffix.lower() not in self._LOSSLESS_EXTS,
-                        off_by(p, t), str(p)))))
+                    out.append((t, wrong, self._best_of(fits, t)))
                 continue
             tag = self._tag_title(fits[0])
             if (tag and whole(tag) not in (title, norm_title(t.get("title")))
                     and not self._tag_is_lidarrs(fits[0], tracks)):
                 continue
             out.append((t, wrong, fits[0]))
+        return out + self._filed_crosswise(tracks, filed, unfiled, out)
+
+    def _filed_crosswise(
+        self, tracks: Sequence[Dict[str, Any]], filed: Dict[int, Path],
+        unfiled: Sequence[Path], found: Sequence[Tuple[Dict[str, Any], Path, Path]],
+    ) -> List[Tuple[Dict[str, Any], Path, Path]]:
+        """What _wrongly_filed's names cannot find, by the sound alone: of the
+        12 songs of Mark Knopfler's 'One Deep River' 11 played another one of
+        the record, each file under the name of the song it was filed for (22
+        Dec 2026). The right file may be another song's wrong one, so an answer
+        can take a file from a song that is in the answer too.
+
+        Both ends must be certain: the filed file is of another length and
+        AcoustID names another song for it; the right one is as long as the
+        song, and AcoustID knows it by the song's title and recording."""
+        from song_harvest import _same_song_title
+
+        def is_song(heard: Optional[Dict[str, Any]], t: Dict[str, Any]) -> bool:
+            return bool(heard) and _same_song_title(heard.get("title"), t.get("title"))
+
+        recs = [str(t.get("foreignRecordingId") or "") for t in tracks]
+        have = {int(t["id"]) for t, _, _ in found}
+        wrongly = []
+        for t, rec in zip(tracks, recs):
+            wrong = filed.get(int(t.get("trackFileId") or 0))
+            if (wrong is None or int(t["id"]) in have or not rec
+                    or recs.count(rec) > 1
+                    or self._as_long_as_song(wrong, t) is not False):
+                continue
+            heard = self._heard(wrong)
+            if heard and heard.get("title") and not is_song(heard, t):
+                wrongly.append((t, wrong))
+        given = {right for _, _, right in found}
+        free = list(unfiled)
+        out: List[Tuple[Dict[str, Any], Path, Path]] = []
+        for t, wrong in wrongly:
+            fits = [p for p in free + [w for _, w in wrongly]
+                    + [w for _, w, _ in found]
+                    if p not in given and self._as_long_as_song(p, t)
+                    and is_song(self._known_as(p, t), t)]
+            if fits:
+                right = self._best_of([p for p in fits if p in free] or fits, t)
+                given.add(right)
+                out.append((t, wrong, right))
         return out
+
+    def _as_long_as_song(self, p: Path, t: Dict[str, Any]) -> Optional[bool]:
+        """Whether the file is as long as the track; None: a length unknown."""
+        secs = self._audio_duration_seconds(p)
+        want = float(t.get("duration") or 0) / 1000.0
+        return abs(secs - want) <= self._WRONG_LENGTH if secs and want else None
+
+    def _best_of(self, files: Sequence[Path], t: Dict[str, Any]) -> Path:
+        """A lossless one first, then the nearest to the track in length."""
+        want = float(t.get("duration") or 0) / 1000.0
+        return min(files, key=lambda p: (
+            p.suffix.lower() not in self._LOSSLESS_EXTS,
+            abs((self._audio_duration_seconds(p) or 0) - want), str(p)))
+
+    def _heard(self, path: Path) -> Optional[Dict[str, Any]]:
+        """What AcoustID says the file is; None when it does not know it well
+        (the measure of song_harvest.acoustid_verify) or cannot be asked."""
+        who = getattr(self, "acoustid", None)
+        if not getattr(who, "enabled", False):
+            return None
+        got = who.identify_file(str(path)) or {}
+        return got if float(got.get("score") or 0) >= 0.5 else None
 
     def _known_as(self, path: Path, track: Dict[str, Any],
                   ) -> Optional[Dict[str, Any]]:
-        """AcoustID's answer for a file whose sound it knows as the track's own
-        recording, by the MusicBrainz id Lidarr keeps for it. None: another
-        recording, not known, or not asked."""
-        who = getattr(self, "acoustid", None)
+        """_heard, when that is the track's own recording, by the MusicBrainz
+        id Lidarr keeps for it."""
         rec = str(track.get("foreignRecordingId") or "")
-        if not rec or not getattr(who, "enabled", False):
-            return None
-        got = who.identify_file(str(path)) or {}
-        if (float(got.get("score") or 0) < 0.5        # as song_harvest asks it
-                or rec not in (got.get("recording_ids") or ())):
-            return None
-        return got
+        got = self._heard(path) if rec else None
+        return got if got and rec in (got.get("recording_ids") or ()) else None
 
     @staticmethod
     def _tag_is_lidarrs(path: Path, tracks: Sequence[Dict[str, Any]]) -> bool:
@@ -8223,7 +8272,9 @@ class Orchestrator:
         -- for good, with the recycle bin off. So a file is sent only when it
         lies below the path Lidarr itself gives for the artist, and never with
         replaceExistingFiles, which deletes every file of the album. And only
-        one that Lidarr has for no song at all: no other song loses it.
+        one that Lidarr has for no song at all, or for a song that gets another
+        in the same import (_filed_crosswise): it drops the old records of all
+        the paths first and links all the songs after. No song loses its file.
 
         `budget`: [albums left this pass]. An album is looked into once per
         state of its folder and week, and a file is sent for a song once a
@@ -8269,11 +8320,23 @@ class Orchestrator:
             quality = self.lidarr.unmapped_files()
             if quality is None:
                 return ""
+            quality = {**{str(f.get("path")): f.get("quality") for f in rows},
+                       **quality}
             # One of quality "Unknown" (id 0) would count as the worst there is:
             # any download of the song would replace, that is delete, it.
             found = [x for x in found if ((quality.get(
                 self.lidarr.windows_to_lidarr(x[2])) or {}).get("quality")
-                or {}).get("id")]
+                or {}).get("id")
+                and home and self.lidarr.windows_to_lidarr(
+                    x[2]).startswith(home + "/")]
+        # A file some song has goes only when that song gets another here.
+        short = True
+        while found and short:
+            get = {int(x[0]["id"]) for x in found}
+            short = [t for t in tracks if int(t["id"]) not in get and filed.get(
+                int(t.get("trackFileId") or 0)) in [x[2] for x in found]]
+            lost = {int(t["trackFileId"]) for t in short}
+            found = [x for x in found if x[2] not in [filed[i] for i in lost]]
         if not found:
             seen[key] = now + [time.time(), "nothing to re-link", sent]
             return ""

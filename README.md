@@ -441,8 +441,14 @@ pass runs every `library_audit_interval_seconds`.
 **A song plays another song.** When its file is more than 5 s off the song and
 named otherwise, and one unfiled file of the album's folder has the song's title
 and length, the audit links that one (`library_audit_relink_albums` albums per
-pass, 0 = off). No file is moved or deleted; Lidarr rewrites the linked file's
-tags, as it does for every file it links. Songs that play a file in an old
+pass, 0 = off; the passes go on until nothing is left, though nothing changes on
+disk). Where names do not settle it, AcoustID does: the wrong file bears the
+song's name (Lidarr renames it so after a wrong link), the right one only nearly,
+several fit, or the songs of an album play one another. Then the right file must
+be known as the song's own recording, and one that another song has goes only when
+that song gets its own in the same import. Without AcoustID such songs stay as
+they are. No file is moved or deleted; Lidarr rewrites the linked file's tags, as
+it does for every file it links. Songs that play a file in an old
 `_superseded_by_lossless` folder get their lossless one the same way.
 
 **A cue splits over and over.** It shouldn't — `cue_seen.json` records each
