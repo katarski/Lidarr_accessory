@@ -158,6 +158,28 @@ class ForceImportSendsOnlyItsOwnSongs(_Case):
                          [904, 905, 906, 907, 908, 909])
 
 
+class AFilledAlbumKeepsItsRelease(_Case):
+
+    def _on_another_release(self, held):
+        """The cast album monitors a 12-track release; the one the force
+        import wants carries every recording it holds."""
+        for t in self.lid.cast_tracks[:held]:
+            t["hasFile"] = True
+        get = self.lid.get_album
+        self.lid.get_album = lambda i: dict(
+            get(i), statistics={"trackFileCount": held}, releases=[
+                {"id": 7, "monitored": True, "trackCount": 12},
+                {"id": REL, "monitored": False, "trackCount": 10}])
+        self._cands(CAST, self.lid.cast_tracks)
+        return self._force(), self.lid.switches
+
+    def test_a_force_import_does_not_switch_it(self):
+        self.assertEqual(self._on_another_release(4), (False, []))
+
+    def test_an_empty_one_is_switched(self):
+        self.assertEqual(self._on_another_release(0), (True, [(CAST, REL)]))
+
+
 class NothingLandedIsNotAnImport(_Case):
 
     def test_a_carried_over_match_never_replaces_a_filed_song(self):

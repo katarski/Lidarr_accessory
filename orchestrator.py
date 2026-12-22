@@ -2505,8 +2505,7 @@ class Orchestrator:
                 return False
             prev_rid = next((r.get("id") for r in releases if r.get("monitored")),
                             None)
-            if prev_rid != target_rid and not self._release_switch_safe(
-                    full, album_id, target_rid, rel_rows):
+            if prev_rid != target_rid and not self._release_switch_safe(full):
                 logger.info(
                     "Force-import: %s / %s already holds files on release %s; "
                     "switching it to release %s would unmap them -- not forcing.",
@@ -2804,8 +2803,7 @@ class Orchestrator:
                         len(rows), n)
             return None
         prev = next((r.get("id") for r in releases if r.get("monitored")), None)
-        if prev != rid and not self._release_switch_safe(full, album_id, rid,
-                                                         rows):
+        if prev != rid and not self._release_switch_safe(full):
             logger.info("%s: album %s holds files on release %s; switching it "
                         "to release %s would unmap them -- no positional "
                         "import", who, album_id, prev, rid)
@@ -2850,21 +2848,13 @@ class Orchestrator:
             out.append(fits[0])
         return out
 
-    def _release_switch_safe(self, full: Dict[str, Any], album_id: int,
-                             target_rid, rel_rows: List[Dict[str, Any]]) -> bool:
-        """May the album's monitored release become `target_rid`? Always for
-        an album with no files. With files, only when every track that holds
-        one is also on the target release (by recording id), so no mapped file
-        is orphaned by the switch."""
-        st = full.get("statistics") or {}
-        if int(st.get("trackFileCount") or 0) == 0:
-            return True
-        want = {t.get("foreignRecordingId") for t in rel_rows
-                if t.get("foreignRecordingId")}
-        held = [t for t in (self.lidarr.list_tracks_for_album(album_id) or [])
-                if t.get("hasFile")]
-        return bool(held) and bool(want) and all(
-            t.get("foreignRecordingId") in want for t in held)
+    @staticmethod
+    def _release_switch_safe(full: Dict[str, Any]) -> bool:
+        """May the album's monitored release change? Only while it holds no
+        file: tracks are per release, and Lidarr carries no file over, not
+        even one whose recording is on the new release too
+        (LidarrClient._switch_orphans)."""
+        return not int((full.get("statistics") or {}).get("trackFileCount") or 0)
 
     def _lidarr_name_too_long(self, since: float, files: Sequence[Path]) -> bool:
         """True only when Lidarr's log says it could not import one of
@@ -2943,11 +2933,12 @@ class Orchestrator:
         return n
 
     def _force_abort(self, album_id: int, prev_rid, flipped: bool) -> bool:
-        """Undo a release flip on an import that did not happen. Always False."""
+        """Undo a release flip on an import that did not happen. Always False.
+        Not when files were filed on the release after all (the client refuses
+        it): going back would empty the album."""
         if flipped and prev_rid:
             try:
-                if self.lidarr.set_album_monitored_release(
-                        album_id, prev_rid, allow_orphaning=True):
+                if self.lidarr.set_album_monitored_release(album_id, prev_rid):
                     logger.info("Force-import: restored the monitored release "
                                 "of album %s to %s", album_id, prev_rid)
             except Exception as exc:  # noqa: BLE001
@@ -7593,8 +7584,8 @@ class Orchestrator:
                 want = Counter(norm_title(x.get("title")) for x in rows)
                 got = Counter(titles[p] for p in files if titles[p])
                 hit = sum((want & got).values())
-                if hit < 0.9 * n:
-                    continue
+                if hit < 0.9 * n or hit <= before:
+                    continue        # it could not hold more than it does now
                 # A bigger EDITION carries the record Lidarr holds now. On
                 # MusicBrainz `Allred / Covers` shares its release group with
                 # `Covers, Volume II`; the folder held both, and the 12-track
@@ -8012,7 +8003,6 @@ class Orchestrator:
     def _align_release_to_disk(
         self, artist_id: Optional[int], artist_name: str, album_name: str,
         audios: List[Path], album_rec: Optional[Dict[str, Any]] = None,
-        allow_when_populated: bool = False,
     ) -> bool:
         """
         Switch an EMPTY album to the release whose track count matches the files
@@ -8027,7 +8017,10 @@ class Orchestrator:
         release unmaps whatever Lidarr had already filed under the old one, and
         the album's own statistics are the only reliable way to know. This is not
         theoretical -- doing it without the guard cost Let It Be 27 mapped files
-        and Revolver 35, both needing a restore and a rescan.
+        and Revolver 35, both needing a restore and a rescan. Until 22 Dec 2026
+        the audit was let past it for an exact count match (Fellowship of the
+        Ring, 37 of 74 with a 37-track release beside it) and re-filed the
+        folder with no count check and no way back.
         """
         if not artist_id or not audios or not (album_name or album_rec):
             return False
@@ -8041,24 +8034,8 @@ class Orchestrator:
             if not alb:
                 return False
             st = alb.get("statistics") or {}
-            have = int(st.get("trackFileCount") or 0)
-            want_exact = len(audios)
-            if have > 0 and not allow_when_populated:
+            if int(st.get("trackFileCount") or 0) > 0:
                 return False              # never re-point an album with files
-            if have > 0:
-                # Caller re-imports IMMEDIATELY after this, so the unmapping a
-                # switch causes is repaired in the same breath -- and only for
-                # an EXACT count match, where the switch turns a permanently
-                # incomplete album into a complete one. Fellowship of the Ring
-                # held 37 files inside a 74-track release (37/74, never
-                # completable) with a 37-track release sitting right there.
-                # Without the exact-match rule this is the change that cost
-                # Let It Be 27 mapped files.
-                rels_now = (self.lidarr.get_album(int(alb["id"]))
-                            or {}).get("releases") or []
-                if not any(int(r.get("trackCount") or 0) == want_exact
-                           for r in rels_now):
-                    return False
             album_id = int(alb.get("id"))
             want = len(audios)
             full = self.lidarr.get_album(album_id) or {}
@@ -8077,9 +8054,8 @@ class Orchestrator:
                 "%d-track release so the import can match",
                 artist_name, album_name,
                 (cur or {}).get("trackCount", "?"), want, tc)
-            # allow_when_populated: the caller re-files this folder at once.
             return bool(self.lidarr.set_album_monitored_release(
-                album_id, target, allow_orphaning=allow_when_populated))
+                album_id, target))
         except Exception as exc:  # noqa: BLE001
             logger.debug("release align failed for %s / %s: %s",
                          artist_name, album_name, exc)
@@ -11844,8 +11820,7 @@ class Orchestrator:
                                     self._align_release_to_disk(
                                         aid, artist_name_guess,
                                         str(rec.get("title") or ""), audios,
-                                        album_rec=rec,
-                                        allow_when_populated=True)
+                                        album_rec=rec)
                                     rec = (self.lidarr.get_album(int(rec["id"]))
                                            or rec)
                                     _bail_if_green("pre-tracknumber-import", rec)

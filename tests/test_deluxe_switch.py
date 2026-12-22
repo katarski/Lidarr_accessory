@@ -124,6 +124,28 @@ class DeluxeSwitch(unittest.TestCase):
         self.assertEqual(imported[1], ["Artist - Album - 01 - Alpha.flac",
                                        "Artist - Album - 02 - Beta.flac"])
 
+    def test_an_edition_that_cannot_hold_more_is_not_tried(self):
+        # 'This Desert Life', 20-21 Dec 2026: 11 of the 12 titles fit, 11 are
+        # held -- switched there and back every time the folder was judged.
+        songs = ["Song %s" % c for c in "ABCDEFGHIJKL"]
+        d, o, root, lid, imported = _setup(dlx_titles=tuple(songs))
+        self.addCleanup(d.cleanup)
+        folder = Path(d.name) / "This Desert Life (1999)"
+        folder.mkdir()
+        files = [folder / ("Artist - Album - %02d - %s.flac" % (i, t))
+                 for i, t in enumerate(songs[:11] + ["Something Else"], 1)]
+        for p in files:
+            p.write_bytes(b"x")
+        lid.list_trackfiles_for_album = lambda i: [
+            {"path": str(p)} for p in files[:11]]
+        get = lid.get_album
+        lid.get_album = lambda i: dict(get(i), releases=[
+            {"id": STD, "trackCount": 11, "monitored": True},
+            {"id": DLX, "trackCount": 12, "monitored": False}])
+        out = o._switch_to_fitting_release({"id": 5, "title": "Album"}, 3, folder)
+        self.assertEqual((lid.switches, imported), ([], []))
+        self.assertIn("no bigger release fits", out)
+
     def test_a_switch_that_files_nothing_more_is_undone(self):
         # Counting Crows / This Desert Life: 11 of 11 became 11 of 12, a gap
         # the search filled with the same download again and again.
