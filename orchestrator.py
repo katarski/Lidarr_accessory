@@ -8099,11 +8099,16 @@ class Orchestrator:
         names the song it is not, and a file it linked once keeps such a tag.
         A tag Lidarr wrote (_tag_is_lidarrs) says nothing, any other is heard.
 
-        Nothing is said when it is not certain: a length unknown, the wrong
-        file named like the song (another take of it, maybe the wanted one),
-        two unfiled files that fit, a song that is on the release twice, a
-        right one whose own tag names another song or version."""
-        from song_harvest import norm_title
+        Nothing is said when it is not certain: a length unknown, a song that
+        is on the release twice, a right one whose own tag names another song
+        or version. Three doubts the fingerprint settles (_known_as): the wrong
+        file is named like the song (another take of it -- or Lidarr's own
+        rename after the wrong link: 'Get Lifted - 08 - Stay With You' plays
+        'Ordinary People'), the right one only nearly ('Signum mix' for 'Signum
+        remix'), or several fit. Asked for all 55 such songs of the library it
+        knew the right file of 52, and refused the master take of 'An Oscar for
+        Treadwell' for the alternate one."""
+        from song_harvest import _same_song_title, norm_title
 
         def whole(title: Any) -> str:
             """The title with its version: 'Circus (acoustic version)' is not
@@ -8123,6 +8128,15 @@ class Orchestrator:
             want = float(t.get("duration") or 0) / 1000.0
             return abs(secs - want) if secs and want else None
 
+        def as_long(t: Dict[str, Any], files: Sequence[Path]) -> List[Path]:
+            offs = [(p, off_by(p, t)) for p in files]
+            return [p for p, off in offs
+                    if off is not None and off <= self._WRONG_LENGTH]
+
+        def like(title: str, said: Sequence[str]) -> bool:
+            return any(difflib.SequenceMatcher(None, k, title).ratio() >= 0.88
+                       for k in said if k)
+
         titles = [whole(t.get("title")) for t in tracks]
         out: List[Tuple[Dict[str, Any], Path, Path]] = []
         names: Optional[Dict[Path, List[str]]] = None
@@ -8136,17 +8150,20 @@ class Orchestrator:
             said = named(wrong)
             if not self._tag_is_lidarrs(wrong, [t]):
                 said.append(whole(self._tag_title(wrong)))
-            if any(difflib.SequenceMatcher(None, k, title).ratio() >= 0.88
-                   for k in said if k):
-                continue
             if names is None:
                 names = {p: named(p) for p in unfiled}
-            fits = []
-            for p in unfiled:
-                off = off_by(p, t) if title in names[p] else None
-                if off is not None and off <= self._WRONG_LENGTH:
-                    fits.append(p)
-            if len(fits) != 1:
+            fits = as_long(t, [p for p in unfiled if title in names[p]])
+            if len(fits) != 1 or like(title, said):
+                fits = [p for p in fits or as_long(t, [
+                            p for p in unfiled if like(title, names[p])
+                            and not set(names[p]) & set(titles)])
+                        if p not in [x[2] for x in out] and self._known_as(p, t)]
+                known = self._known_as(wrong, t) if fits else None
+                if fits and not (known and _same_song_title(
+                        known.get("title"), t.get("title"))):
+                    out.append((t, wrong, min(fits, key=lambda p: (
+                        p.suffix.lower() not in self._LOSSLESS_EXTS,
+                        off_by(p, t), str(p)))))
                 continue
             tag = self._tag_title(fits[0])
             if (tag and whole(tag) not in (title, norm_title(t.get("title")))
@@ -8154,6 +8171,21 @@ class Orchestrator:
                 continue
             out.append((t, wrong, fits[0]))
         return out
+
+    def _known_as(self, path: Path, track: Dict[str, Any],
+                  ) -> Optional[Dict[str, Any]]:
+        """AcoustID's answer for a file whose sound it knows as the track's own
+        recording, by the MusicBrainz id Lidarr keeps for it. None: another
+        recording, not known, or not asked."""
+        who = getattr(self, "acoustid", None)
+        rec = str(track.get("foreignRecordingId") or "")
+        if not rec or not getattr(who, "enabled", False):
+            return None
+        got = who.identify_file(str(path)) or {}
+        if (float(got.get("score") or 0) < 0.5        # as song_harvest asks it
+                or rec not in (got.get("recording_ids") or ())):
+            return None
+        return got
 
     @staticmethod
     def _tag_is_lidarrs(path: Path, tracks: Sequence[Dict[str, Any]]) -> bool:

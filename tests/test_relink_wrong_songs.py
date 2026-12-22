@@ -48,6 +48,7 @@ class Relink(unittest.TestCase):
         self.queue, self.commands, self.sent, self.rows = [], [], [], []
         self.fitted, self.per_pass, self.takes = [], 3, True
         self.act = True
+        self.sounds, self.asked, self.acoustid_on = {}, [], True
 
     def _album(self, i, title):
         return {"id": i, "title": title, "releaseDate": "2022-01-01"}
@@ -58,8 +59,8 @@ class Relink(unittest.TestCase):
                 "trackNumber": str(n), "trackFileId": 0,
                 "foreignTrackId": "ft-%d" % n, "foreignRecordingId": "rec-%d" % n}
 
-    def _file(self, name, secs, tag="", tid="", folder=None):
-        p = (folder or self.dir) / (name + ".flac")
+    def _file(self, name, secs, tag="", tid="", folder=None, ext=".flac"):
+        p = (folder or self.dir) / (name + ext)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text("%s|%s|%s" % (secs, tag, tid))
         return p
@@ -87,8 +88,8 @@ class Relink(unittest.TestCase):
         """/trackfile?unmapped=true: no track of any artist has them."""
         ids = {t["trackFileId"] for ts in self.tracks.values() for t in ts}
         has = {p for i, (p, _) in self.files.items() if i in ids}
-        return {str(p): FLAC for p in self.root.rglob("*.flac")
-                if str(p) not in has}
+        return {str(p): FLAC for p in self.root.rglob("*")
+                if p.suffix in (".flac", ".mp3") and str(p) not in has}
 
     def _stats(self, i):
         return {"trackFileCount": sum(bool(t["trackFileId"]) for t in self.tracks[i]),
@@ -138,6 +139,9 @@ class Relink(unittest.TestCase):
             library_root_windows=self.root, library_audit_report_file=self.report,
             **(cfg or {"library_audit_relink_albums": self.per_pass}))
         o.lidarr = self.li = self._lidarr()
+        o.acoustid = SimpleNamespace(
+            enabled=self.acoustid_on, identify_file=lambda p: (
+                self.asked.append(Path(p).name), self.sounds.get(Path(p)))[1])
         o._audit_load_report = lambda p: (self.act, set())
         o._audit_write_marker = lambda: None
         o._build_lidarr_artist_index = lambda: {"avril": {"id": 5}}
@@ -230,6 +234,116 @@ class Relink(unittest.TestCase):
         self.setUp()
         self.right.write_text("0|Cannonball|ft-1")
         self._stays("the unfiled one")
+
+    # -- what the fingerprint settles
+
+    def _sounds(self, p, title, *recordings, score=0.98):
+        """AcoustID names these recordings for the file, most of them `title`."""
+        self.sounds[p] = {"title": title, "score": score,
+                          "recording_ids": list(recordings)}
+        return p
+
+    def _renamed(self):
+        """John Legend's 'Stay With You' (228 s) plays 'Ordinary People' (281 s)
+        under the name '08 - Stay With You': Lidarr renamed it after the link."""
+        named = self.wrong.with_name("Avril - Sux - 02 - Cannonball.flac")
+        self.wrong.rename(named)
+        self._link(1, named)
+        self.wrong = self._sounds(named, "Complicated", "rec-77")
+        self._sounds(self.right, "Cannonball", "rec-5", "rec-1")
+
+    def test_a_wrong_file_renamed_after_the_song(self):
+        self._renamed()
+        self._audit()
+        self.assertEqual(self._of(1), self.right.name)
+        self.assertTrue(self.wrong.exists())
+
+    def test_a_recording_id_of_the_song_on_another_songs_sound(self):
+        """'Get Lifted - 07 - Ordinary People' is 'I Can Change'; somebody gave
+        AcoustID the other recording for that sound as well."""
+        self._renamed()
+        self._sounds(self.wrong, "Complicated", "rec-77", "rec-1")
+        self._audit()
+        self.assertEqual(self._of(1), self.right.name)
+
+    def test_two_takes_of_the_song_stay_as_they_are(self):
+        self._renamed()
+        for title in ("Cannonball", "Cannonball (live)"):
+            self._sounds(self.wrong, title, "rec-77", "rec-1")
+            self._stays(title)
+
+    def test_what_the_fingerprint_does_not_prove_stays(self):
+        for how in ("another recording", "not known", "hardly known",
+                    "AcoustID off", "no id in Lidarr", "another length"):
+            with self.subTest(how):
+                self.setUp()
+                self._renamed()
+                if how == "another recording":
+                    self._sounds(self.right, "Cannonball", "rec-5")
+                elif how == "not known":
+                    self.sounds.pop(self.right)
+                elif how == "hardly known":
+                    self._sounds(self.right, "Cannonball", "rec-1", score=0.4)
+                elif how == "AcoustID off":
+                    self.acoustid_on = False
+                elif how == "no id in Lidarr":
+                    self.tracks[1][0]["foreignRecordingId"] = ""
+                    self._sounds(self.right, "Cannonball", "")
+                else:
+                    self.right.write_text("145|Cannonball|ft-1")
+                self._stays()
+
+    def test_a_title_that_is_only_near(self):
+        """ATB's 'Signum remix' lies there as 'Signum mix'."""
+        self.right.rename(self.right.with_name("Avril - Sux - 01 - Cannonballs.flac"))
+        self.right = self.right.with_name("Avril - Sux - 01 - Cannonballs.flac")
+        self._stays("not proven")
+        self.setUp()
+        self.right.rename(self.right.with_name("Avril - Sux - 01 - Cannonballs.flac"))
+        self.right = self._sounds(
+            self.right.with_name("Avril - Sux - 01 - Cannonballs.flac"),
+            "Cannonball", "rec-1")
+        self._audit()
+        self.assertEqual(self._of(1), self.right.name)
+
+    def test_a_near_title_that_is_another_songs(self):
+        """'Part 1' and 'Part 2' of one take, and AcoustID knows it as both."""
+        self.tracks[1][0]["title"], self.tracks[1][1]["title"] = "Suite Part 1", "Suite Part 2"
+        self.right.unlink()
+        self._sounds(self._file("Avril - Sux - 02 - Suite Part 2", 139),
+                     "Suite", "rec-1", "rec-2")
+        self._stays()
+
+    def test_one_file_is_not_given_to_two_songs(self):
+        self.tracks[1][0]["title"], self.tracks[1][1]["title"] = "Suite Part 1", "Suite Part 2"
+        self.tracks[1][1].update(duration=139000, trackFileId=0)
+        self._link(2, self._file("Avril - Sux - 14 - Avalanche", 300, "Avalanche"))
+        self.right.unlink()
+        self._sounds(self._file("Avril - Sux - 02 - Suite Part 3", 139),
+                     "Suite", "rec-1", "rec-2")
+        self._audit()
+        self.assertEqual([len(s) for s in self.sent], [1])
+
+    def test_of_several_that_fit_the_lossless_then_the_nearest(self):
+        disc = self.dir / "CD 01"
+        mp3 = self._file("Avril - Sux - 01 - Cannonball", 139, folder=disc, ext=".mp3")
+        far = self._file("Avril - Sux - 02 - Cannonball", 142, folder=disc)
+        self.right.write_text("140|Cannonball|ft-1")
+        for known, best in (((mp3, far, self.right), self.right),
+                            ((mp3, far), far), ((mp3,), mp3)):
+            with self.subTest(best.name):
+                self._link(1, self.wrong)
+                self.sounds, self.sent = {}, []
+                self.report.with_suffix(".seen.json").unlink(missing_ok=True)
+                for p in known:
+                    self._sounds(p, "Cannonball", "rec-1")
+                self._audit()
+                self.assertEqual(self._of(1), best.name)
+
+    def test_acoustid_is_asked_only_in_doubt(self):
+        self._audit()
+        self.assertEqual(self._of(1), self.right.name)
+        self.assertEqual(self.asked, [])
 
     def test_a_file_named_like_the_song_stays(self):
         # another take of it, maybe the one he wants
