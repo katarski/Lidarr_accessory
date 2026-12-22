@@ -209,7 +209,7 @@ Session decision: YouTube primary, Soulseek fallback per track.
   (slskd/slskd:latest, bridge, 127.0.0.1:5030 only, --user 99:100, --cpus=0.5 --cpu-shares=2 --memory=512m,
   --restart unless-stopped), template `/boot/config/plugins/dockerMan/templates-user/my-slskd.xml`, line `slskd` in
   `/var/lib/docker/unraid-autostart` (backup `unraid-autostart.bak-20261219-plexamp`). Scripts `$D/slskd-setup.sh`,
-  `$D/slskd-run.sh`. Undo: `docker rm -f slskd; rm /boot/config/plugins/dockerMan/templates-user/my-slskd.xml;
+  `$D/slskd-run.sh`. Since 2026-12-22 the container, its template (`my-Soulseek.xml`) and the autostart line are named Soulseek. Undo (use the new name): `docker rm -f slskd; rm /boot/config/plugins/dockerMan/templates-user/my-slskd.xml;
   sed -i '/^slskd$/d' /var/lib/docker/unraid-autostart; rm -rf "$D/slskd"`.
 - `$D/standin.py` (new; repo copy) and `$D/standin.sh` (new; flock, skips when idle, timeout 900, budget 600 s, daily
   cap 80 tracks, log `state/standin.log`). Undo: `rm "$D/standin.py" "$D/standin.sh"`.
