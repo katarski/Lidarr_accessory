@@ -148,6 +148,7 @@ def apply_env_overrides(cfg: Dict[str, Any]) -> Dict[str, Any]:
     put("lidarr", "force_import_max_extra_percent", "FORCE_IMPORT_MAX_EXTRA", int)
     # Library audit
     put("lidarr", "library_audit_enabled", "LIBRARY_AUDIT_ENABLED", _as_bool)
+    put("lidarr", "library_audit_relink_albums", "LIBRARY_AUDIT_RELINK_ALBUMS", int)
     # Queue reaper -- clears fully-downloaded-but-stuck torrents from Lidarr's
     # queue (and, by default, from qBit) so mass imports don't pile up.
     put("lidarr", "queue_reaper_enabled", "QUEUE_REAPER_ENABLED", _as_bool)
@@ -1725,6 +1726,9 @@ def main() -> int:
         ),
         library_audit_skip_unchanged=bool(
             lidarr_cfg.get("library_audit_skip_unchanged", True)
+        ),
+        library_audit_relink_albums=int(
+            lidarr_cfg.get("library_audit_relink_albums", 1)
         ),
         library_audit_report_file=(
             Path(lidarr_cfg["library_audit_report_file"])

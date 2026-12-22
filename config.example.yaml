@@ -142,6 +142,9 @@ lidarr:
   library_audit_on_startup: false
   library_audit_interval_seconds: 1300
   library_audit_skip_unchanged: true
+  # Albums per audit in which a song that plays another song's file is linked
+  # to its own, lying unfiled beside it. Nothing is moved or deleted. 0 = off.
+  library_audit_relink_albums: 1
   library_audit_report_file: /config/library_audit.csv
   # Queue reaper: clear fully-downloaded-but-stuck torrents (compilations,
   # unmatched grabs, title mismatches Lidarr won't import) from the queue.

@@ -124,7 +124,9 @@ _UNOFFICIAL_ALBUM = re.compile(
     # (not in library)" was kept while the four owned studio albums beside it
     # were correctly dropped. Lidarr excludes live records from its default
     # metadata profile, so "not in library" is the NORMAL state for them.
+    # 'Prince / Live 1991-1993' (22 Dec 2026) is one as well.
     r"live\s+(?:at|in|from|on)\b|in\s+concert|unplugged|live\s+albums?|"
+    r"live\s+(?:19|20)\d\d|"
     r"live\s+recordings?|live\s+bootleg"
     r")(?:$|[\s\-_.\)\]0-9])")
 

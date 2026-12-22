@@ -1840,6 +1840,29 @@ class LidarrClient:
             return resp.get("records") or []
         return resp if isinstance(resp, list) else []
 
+    def import_open(self, album_id: int, artist_id: int) -> bool:
+        """True while something may still be filed into this album: a row of
+        Lidarr's queue for it (or for its artist, no album named), a
+        ManualImport of it queued or running -- or when Lidarr cannot say."""
+        gen = self.failure_generation
+        rows = self.queue_list()
+        try:
+            commands = self._get("/api/v1/command")
+        except Exception:  # noqa: BLE001
+            return True
+        if self.failure_generation != gen or not isinstance(commands, list):
+            return True
+        for r in rows:
+            if r.get("albumId") == album_id or (
+                    not r.get("albumId") and r.get("artistId") == artist_id):
+                return True
+        return any(
+            f.get("albumId") == album_id
+            for c in commands
+            if str(c.get("name") or "") == "ManualImport"
+            and str(c.get("status") or "").lower() in ("queued", "started")
+            for f in (c.get("body") or {}).get("files") or [])
+
     def queue_remove(
         self,
         queue_id: int,
@@ -2481,6 +2504,16 @@ class LidarrClient:
             logger.warning("list_trackfiles_for_artist(%s) failed: %s",
                            artist_id, exc)
             return None
+
+    def unmapped_files(self) -> Optional[Dict[str, Any]]:
+        """{path: quality} of the files Lidarr knows and has for no song of
+        any album or release; None when it could not be asked."""
+        try:
+            rows = self._get("/api/v1/trackfile", unmapped="true") or []
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("unmapped_files failed: %s", exc)
+            return None
+        return {str(f["path"]): f.get("quality") for f in rows if f.get("path")}
 
     def list_tracks_for_album(self, album_id: int) -> List[Dict[str, Any]]:
         """Return the track list for an album (SELECTED release only)."""

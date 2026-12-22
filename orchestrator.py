@@ -647,6 +647,10 @@ class OrchestratorConfig:
     # audit (cheap artist/album dir-signature check). Avoids re-scanning the
     # whole library every cycle for nothing.
     library_audit_skip_unchanged: bool = True
+    # Albums per audit pass in which a song that has another song's file is
+    # linked to the right one lying unfiled beside it (_relink_wrong_songs).
+    # 0 = off.
+    library_audit_relink_albums: int = 1
     # CSV report of audit findings. Created on first run; read on
     # subsequent runs to determine "first run" vs "act" mode.
     library_audit_report_file: Optional[Path] = None
@@ -7708,6 +7712,218 @@ class Orchestrator:
         return "set aside: all %d file(s) are songs of %r, now in %s" % (
             len(audios), other.get("title"), to)
 
+    # A file more than this many seconds longer or shorter than its song is
+    # not that song (the measure of the pairing's length_tolerance).
+    _WRONG_LENGTH = 5.0
+
+    def _wrongly_filed(
+        self, tracks: Sequence[Dict[str, Any]], filed: Dict[int, Path],
+        unfiled: Sequence[Path],
+    ) -> List[Tuple[Dict[str, Any], Path, Path]]:
+        """[(track, the wrong file it has, the right one)] for the songs of an
+        album that have another song's file while their own lies unfiled in
+        the folder. `filed`: Lidarr's file id -> path.
+
+        Avril Lavigne's 'Cannonball' (139 s) played 'Complicated' (247 s) with
+        '01 - Cannonball' beside it; 291 songs in 58 folders on 22 Dec 2026.
+        Titles are read from the file NAME. Lidarr writes the title and the ids
+        of the track into every file it links ("sync"), so the wrong file's tag
+        names the song it is not, and a file it linked once keeps such a tag.
+        A tag Lidarr wrote (_tag_is_lidarrs) says nothing, any other is heard.
+
+        Nothing is said when it is not certain: a length unknown, the wrong
+        file named like the song (another take of it, maybe the wanted one),
+        two unfiled files that fit, a song that is on the release twice, a
+        right one whose own tag names another song or version."""
+        from song_harvest import norm_title
+
+        def whole(title: Any) -> str:
+            """The title with its version: 'Circus (acoustic version)' is not
+            'Circus'."""
+            return norm_title(re.sub(r"[()\[\]{}]", " ", str(title or "")))
+
+        def named(p: Path) -> List[str]:
+            """The titles the file's name may carry: as they stand, and without
+            a number in front ('Beyoncé - 4 - 01 - 1+1')."""
+            got = self._title_candidates_from_name(p)
+            got += [re.sub(r"^\d{1,3}\s*[-_.]\s*", "", n) for n in got[:1]]
+            return [k for k in map(whole, got)
+                    if k and not self._GENERIC_TITLE_RE.match(k)]
+
+        def off_by(p: Path, t: Dict[str, Any]) -> Optional[float]:
+            secs = self._audio_duration_seconds(p)
+            want = float(t.get("duration") or 0) / 1000.0
+            return abs(secs - want) if secs and want else None
+
+        titles = [whole(t.get("title")) for t in tracks]
+        out: List[Tuple[Dict[str, Any], Path, Path]] = []
+        names: Optional[Dict[Path, List[str]]] = None
+        for t, title in zip(tracks, titles):
+            wrong = filed.get(int(t.get("trackFileId") or 0))
+            if wrong is None or not title or titles.count(title) > 1:
+                continue
+            off = off_by(wrong, t)
+            if off is None or off <= self._WRONG_LENGTH:
+                continue
+            said = named(wrong)
+            if not self._tag_is_lidarrs(wrong, [t]):
+                said.append(whole(self._tag_title(wrong)))
+            if any(difflib.SequenceMatcher(None, k, title).ratio() >= 0.88
+                   for k in said if k):
+                continue
+            if names is None:
+                names = {p: named(p) for p in unfiled}
+            fits = []
+            for p in unfiled:
+                off = off_by(p, t) if title in names[p] else None
+                if off is not None and off <= self._WRONG_LENGTH:
+                    fits.append(p)
+            if len(fits) != 1:
+                continue
+            tag = self._tag_title(fits[0])
+            if (tag and whole(tag) not in (title, norm_title(t.get("title")))
+                    and not self._tag_is_lidarrs(fits[0], tracks)):
+                continue
+            out.append((t, wrong, fits[0]))
+        return out
+
+    @staticmethod
+    def _tag_is_lidarrs(path: Path, tracks: Sequence[Dict[str, Any]]) -> bool:
+        """The file's tag holds the MusicBrainz id of one of `tracks`: Lidarr
+        wrote it when it linked the file there, whatever song the file is."""
+        try:
+            from audio_open import File as MutagenFile
+            m = MutagenFile(str(path), easy=True) or {}
+        except Exception:  # noqa: BLE001
+            return False
+        for tag, key in (("musicbrainz_releasetrackid", "foreignTrackId"),
+                         ("musicbrainz_trackid", "foreignRecordingId")):
+            try:
+                has = str((m.get(tag) or [""])[0]).strip()
+            except Exception:  # noqa: BLE001 -- a tag type without this key
+                continue
+            if has and any(has == str(t.get(key) or "") for t in tracks):
+                return True
+        return False
+
+    def _relink_wrong_songs(
+        self, album_rec: Dict[str, Any], artist_id: int, album_dir: Path,
+        audios: List[Path],
+        held: Callable[[], Optional[List[Dict[str, Any]]]],
+        seen: Dict[str, Any], budget: List[int],
+    ) -> str:
+        """The audit's step for an album that has another song's file on some
+        tracks and the right one unfiled beside it (_wrongly_filed): the right
+        one is linked. What was done, "" for nothing.
+
+        What Lidarr does with it (3.1.6, ImportApprovedTracks): a file that
+        lies below the ARTIST'S OWN FOLDER is linked where it is and the old
+        one becomes unmapped; nothing is moved or deleted. A file from anywhere
+        else takes the way of an upgrade, which DELETES the file the track has
+        -- for good, with the recycle bin off. So a file is sent only when it
+        lies below the path Lidarr itself gives for the artist, and never with
+        replaceExistingFiles, which deletes every file of the album. And only
+        one that Lidarr has for no song at all: no other song loses it.
+
+        `budget`: [albums left this pass]. An album is looked into once per
+        state of its folder and week, and a file is sent for a song once a
+        week: a rescan of Lidarr's may take a link back, by the tags it wrote."""
+        if budget[0] <= 0:
+            return ""
+        key = "relink:" + str(album_dir)
+        now = [self._names_signature(album_dir, audios),
+               _album_track_file_count(album_rec)]
+        prev = seen.get(key)
+        if not (isinstance(prev, list) and len(prev) >= 5 and
+                time.time() - float(prev[2]) < self._AUDIT_SEEN_TTL):
+            prev = ["", 0, 0.0, "", []]
+        if prev[:2] == now:
+            return ""
+        sent = list(prev[4])
+        album_id = int(album_rec["id"])
+        gen = self._lidarr_generation()
+        of_artist = held()
+        album = self.lidarr.get_album(album_id) or {}
+        rows = self.lidarr.list_trackfiles_for_album(album_id)
+        tracks = self.lidarr.list_tracks_for_album(album_id)
+        if of_artist is None or self._lidarr_generation() != gen:
+            return ""                        # it could not say: asked again
+        here = {self.lidarr.windows_to_lidarr(p): p for p in audios}
+        taken = {str(f.get("path")) for f in list(of_artist) + list(rows)}
+        filed = {int(f["id"]): Path(self.lidarr.lidarr_to_windows(str(f["path"])))
+                 for f in rows if f.get("id") and f.get("path")}
+        home = str((album.get("artist") or {}).get("path") or "").rstrip("/")
+        free = [p for lp, p in here.items() if lp not in taken
+                and home and lp.startswith(home + "/")]
+        wrongly = self._wrongly_filed(tracks, filed, free)
+        found = [x for x in wrongly if [int(x[0]["id"]), x[2].name] not in sent]
+        if len(found) < len(wrongly):
+            logger.info("audit: %d song(s) of %r (%s) have the wrong file again "
+                        "or still, though re-linked -- not sent again this week",
+                        len(wrongly) - len(found), album_rec.get("title"),
+                        album_id)
+        quality: Optional[Dict[str, Any]] = None
+        if found:
+            # `held` is as old as the pass and names this artist's files only:
+            # ten of Roberta Flack's lie in Donny Hathaway's folder.
+            quality = self.lidarr.unmapped_files()
+            if quality is None:
+                return ""
+            # One of quality "Unknown" (id 0) would count as the worst there is:
+            # any download of the song would replace, that is delete, it.
+            found = [x for x in found if ((quality.get(
+                self.lidarr.windows_to_lidarr(x[2])) or {}).get("quality")
+                or {}).get("id")]
+        if not found:
+            seen[key] = now + [time.time(), "nothing to re-link", sent]
+            return ""
+        if self.lidarr.import_open(album_id, artist_id):
+            return "deferred (a download of this album is open)"
+        rids = [r.get("id") for r in album.get("releases") or []
+                if r.get("monitored")]
+        if len(rids) != 1:       # Lidarr would settle on one and drop the rest
+            return "deferred (%d releases of it are monitored)" % len(rids)
+        budget[0] -= 1
+        cmd = self.lidarr.manual_import_apply_files([{
+            "path": self.lidarr.windows_to_lidarr(right),
+            "artistId": int(artist_id), "albumId": album_id,
+            "albumReleaseId": rids[0], "trackIds": [int(t["id"])],
+            "quality": quality[self.lidarr.windows_to_lidarr(right)],
+            "disableReleaseSwitching": False, "additionalFile": False,
+            "replaceExistingFiles": False} for t, _, right in found])
+        if not cmd:
+            return "deferred (Lidarr did not take the import)"
+        for t, wrong, right in found:
+            sent.append([int(t["id"]), right.name])
+            logger.info("audit: %r track %s %r has %r -- linking %r",
+                        album_rec.get("title"), t.get("trackNumber"),
+                        t.get("title"), wrong.name, right.name)
+        # Looked into again next pass: what was taken off one song may be the
+        # right file of another.
+        seen[key] = ["", 0, time.time(), "re-linked", sent]
+        self.lidarr.wait_for_command(int(cmd), timeout_seconds=600)
+        after = {int(t["id"]): int(t.get("trackFileId") or 0)
+                 for t in self.lidarr.list_tracks_for_album(album_id) or []}
+        path_of = {int(f["id"]): str(f.get("path")) for f in
+                   self.lidarr.list_trackfiles_for_album(album_id) if f.get("id")}
+        if self._lidarr_generation() != gen:
+            return ("re-linked %d song(s) that had another song's file; Lidarr "
+                    "could not be asked how it went" % len(found))
+        landed = sum(path_of.get(after.get(int(t["id"]), 0))
+                     == self.lidarr.windows_to_lidarr(right)
+                     for t, _, right in found)
+        had = sum(bool(t.get("trackFileId")) for t in tracks)
+        have = sum(map(bool, after.values()))
+        gone = [p.name for x in found for p in x[1:] if not p.exists()]
+        if have < had or gone:
+            budget[0] = 0                    # no other album this pass
+            logger.error(
+                "audit: re-linking in %r (%s) left %d of %d filed song(s), "
+                "files no longer on disk: %s -- no more of it this pass",
+                album_rec.get("title"), album_id, have, had, gone or "none")
+        return ("re-linked %d of %d song(s) that had another song's file "
+                "(%d filed, %d before)" % (landed, len(found), have, had))
+
     def _filed_elsewhere(self, album_rec: Optional[Dict[str, Any]],
                          album_dir: Path,
                          held: Optional[List[Dict[str, Any]]]) -> bool:
@@ -11484,6 +11700,8 @@ class Orchestrator:
         in_act_mode = first_run_done
         audit_seen = self._audit_seen_load()
         deluxe_budget = [self._DELUXE_PER_PASS]
+        relink_budget = [int(getattr(
+            self.cfg, "library_audit_relink_albums", 0) or 0)]
         record_budget = [self._RECORDS_PER_PASS]
 
         logger.info(
@@ -11694,6 +11912,7 @@ class Orchestrator:
 
                 reason: Optional[str] = None
                 aside = ""              # what _set_aside_wrong_songs did
+                everything: List[Path] = []     # disc folders included
                 if artist_rec is None:
                     reason = "artist not in Lidarr"
                 else:
@@ -11742,6 +11961,7 @@ class Orchestrator:
                             # disc folders, Lidarr 12 of 19) looked fine and
                             # was never repaired.
                             every = self._album_audio_everywhere(album_dir)
+                            everything = every
                             if len(every) > len(audios):
                                 audios = every
                             if in_act_mode:
@@ -11794,7 +12014,8 @@ class Orchestrator:
                             except OSError:
                                 subdirs = False
                             if subdirs or len(audios) > files_in_lidarr:
-                                n_all = len(self._album_audio_everywhere(album_dir))
+                                everything = self._album_audio_everywhere(album_dir)
+                                n_all = len(everything)
                                 if n_all > files_in_lidarr:
                                     reason = (
                                         "album has untracked files: %d on disk, "
@@ -11805,7 +12026,24 @@ class Orchestrator:
 
                 # Discrepancy! Decide whether to act.
                 album_key = str(album_dir)
-                action_taken = ""
+                action_taken = relinked = ""
+                if (in_act_mode and not aside and everything
+                        and len(everything) > files_in_lidarr > 0):
+                    aid = int(artist_rec["id"])
+                    try:
+                        relinked = self._relink_wrong_songs(
+                            album_rec, aid, album_dir, everything,
+                            lambda: _files_of_artist(aid), audit_seen,
+                            relink_budget)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("audit: whether %s has wrong songs filed "
+                                       "could not be told: %s", album_dir, exc)
+                    if relinked.startswith("deferred"):
+                        logger.info("audit: wrong songs filed in %s -- %s",
+                                    album_dir, relinked)
+                        relinked = ""        # the usual repair goes on
+                    if relinked:
+                        artist_files.pop(aid, None)
                 disk_sig = self._names_signature(album_dir, audios)
                 # (album_rec is only looked up for an artist Lidarr has.)
                 lidarr_n = (_album_track_file_count(album_rec)
@@ -11833,12 +12071,14 @@ class Orchestrator:
                 if unchanged:
                     action_taken = ("unchanged since it was last acted on (%s) "
                                     "-- not repeated" % str(prev[3] or "?")[:60])
+                if relinked:
+                    action_taken = relinked  # any other repair: next pass
                 gen_act = self._lidarr_generation()
                 # Defined here, not inside the album_rec branch: the green
                 # gates below close over it and run on every path.
                 _under = reason.startswith("album under-registered")
                 if (in_act_mode and album_key not in already_acted
-                        and not unchanged):
+                        and not unchanged and not relinked):
                     try:
                         if aside:
                             action_taken = aside
@@ -15650,8 +15890,8 @@ class Orchestrator:
                 logger.debug("pause failed for %s: %s", thash[:12], exc)
         if not files:
             logger.warning(
-                "interactive search: %s -- no torrent metadata after %ds; "
-                "accepting it UNVERIFIED (contents unknown)", label, timeout)
+                "interactive search: %s -- no torrent metadata after %ds",
+                label, timeout)
         return files
 
     def _verify_torrent(self, qbt, thash: str, expected: int, label: str,
@@ -16546,7 +16786,10 @@ class Orchestrator:
             return "accept", 0
         files = self._await_torrent_files(qbt, thash, tname)
         if not files:
-            return "accept", 0
+            # Nobody sent its file list: a dead swarm, as in _verify_torrent.
+            # Accepted here until 22 Dec 2026: seven of the eight taken so in
+            # three days sat at 0% for a day until the reaper blocklisted them.
+            return "reject:no-metadata(dead swarm)", 0
         audio = [f for f in files
                  if os.path.splitext(str(f.get("name") or ""))[1].lower()
                  in _ALL_AUDIO_EXTS]
@@ -18102,7 +18345,10 @@ class Orchestrator:
     _NON_ALBUM_TITLE_RE = re.compile(
         r"(?i)\b(?:re-?mix(?:es|ed)?|mixe[sd]|megamix|dj[\s-]?(?:mix|set)|"
         r"mixtape|in\s+the\s+mix|club\s+mix(?:es)?|radio\s+(?:top|show|edits?)|"
-        r"a\s+state\s+of\s+trance|live\s+(?:at|in|from|on)|b-sides|"
+        r"a\s+state\s+of\s+trance|live\s+(?:at|in|from|on)|"
+        # 'Prince - Live 1991-1993', one record of 14 songs, was grabbed as a
+        # discography of three years (22 Dec 2026). Not 'Studio & Live 1978-93'.
+        r"(?<!& )(?<!\+ )(?<!and )live\s+(?:19|20)\d\d|b-sides|"
         r"bootlegs?|karaoke|instrumentals)\b|\blive\s*@|[(\[]\s*live\s*[)\]]")
     # Lidarr / MusicBrainz types the owner's metadata profile leaves out
     # (it keeps Album, Studio and Soundtrack).
@@ -19935,6 +20181,8 @@ class Orchestrator:
          "Seconds between library audits. 0 = never on a timer."),
         ("lidarr.library_audit_skip_unchanged", "lidarr", "library_audit_skip_unchanged", "Library audit: skip unchanged", "bool", True,
          "Skip album folders whose contents have not changed since the last audit."),
+        ("lidarr.library_audit_relink_albums", "lidarr", "library_audit_relink_albums", "Library audit: albums re-linked per pass", "int", 1,
+         "Albums per audit in which a song that plays another song's file is linked to its own file lying unfiled beside it. No file is moved or deleted. 0 = off."),
     ]
 
     # Recommended values for the per-section 'Recommended' button. The
@@ -20130,6 +20378,7 @@ class Orchestrator:
             "lidarr.library_audit_on_startup",
             "lidarr.library_audit_interval_seconds",
             "lidarr.library_audit_skip_unchanged",
+            "lidarr.library_audit_relink_albums",
         ]),
     ]
 
