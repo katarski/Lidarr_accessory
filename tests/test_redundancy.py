@@ -199,20 +199,15 @@ class ReleaseSwitch(unittest.TestCase):
             list_tracks_for_album=lambda aid: held,
             set_album_monitored_release=lambda aid, rid, **kw: calls.append(rid) or True)
         s = SimpleNamespace(lidarr=lid)
-        s._release_switch_safe = Orchestrator._release_switch_safe.__get__(s)
+        s._release_switch_safe = Orchestrator._release_switch_safe
         s._force_abort = Orchestrator._force_abort.__get__(s)
         return s, calls
 
     def test_an_album_with_files_is_not_repointed_away_from_them(self):
-        rows = [{"foreignRecordingId": r} for r in ("a", "b", "c")]
-        s, _ = self.stub([{"hasFile": True, "foreignRecordingId": "a"},
-                          {"hasFile": True, "foreignRecordingId": "z"}])
-        full = {"statistics": {"trackFileCount": 2}}
-        self.assertFalse(s._release_switch_safe(full, 1, 9, rows))
-        s, _ = self.stub([{"hasFile": True, "foreignRecordingId": "a"},
-                          {"hasFile": False, "foreignRecordingId": "z"}])
-        self.assertTrue(s._release_switch_safe(full, 1, 9, rows))
-        self.assertTrue(s._release_switch_safe({"statistics": {}}, 1, 9, []))
+        s, _ = self.stub([])
+        self.assertFalse(s._release_switch_safe({"statistics": {"trackFileCount": 2}}))
+        self.assertTrue(s._release_switch_safe({"statistics": {"trackFileCount": 0}}))
+        self.assertTrue(s._release_switch_safe({"statistics": {}}))
 
     def test_abort_restores_the_previous_release(self):
         s, calls = self.stub([])

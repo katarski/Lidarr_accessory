@@ -299,6 +299,18 @@ class LidarrClient:
             return False
         if bool(album.get("anyReleaseOk")) == bool(enabled):
             return True  # already at desired state, no PUT needed
+        if enabled:
+            # Turning it on makes Lidarr unlink EVERY file of the album and
+            # scan the artist again (its AlbumEditedService). On 22 Dec 2026
+            # the audit emptied 'Gladiator' (22 files) so, and Lidarr's next
+            # refresh deleted a compilation (94 files) as an empty album.
+            have = self._files_held(album_id)
+            if have:
+                logger.info("anyReleaseOk stays off on album %s: %s", album_id,
+                            "Lidarr could not be read" if have < 0 else
+                            "it holds %d file(s), and Lidarr would unlink them"
+                            % have)
+                return False
         album["anyReleaseOk"] = bool(enabled)
         try:
             self._put(f"/api/v1/album/{album_id}", album)
@@ -331,10 +343,10 @@ class LidarrClient:
         leaves out that is not manual and holds no files (Lidarr's
         RefreshAlbumService.ShouldDelete). Lorde's 'Te ao mārama' EP went so.
 
-        Refused when the switch would orphan files the album holds NOW (read
-        live, never from a caller's snapshot) -- see _switch_orphans. Only a
-        caller that re-files the folder itself straight after passes
-        `allow_orphaning`.
+        Refused when the album holds files NOW (read live, never from a
+        caller's snapshot) and the release changes -- see _switch_orphans.
+        `allow_orphaning` is for _switch_to_fitting_release alone: it files the
+        folder again straight after, compares the counts and goes back.
         """
         album = self.get_album(album_id)
         if not album:
@@ -378,8 +390,8 @@ class LidarrClient:
                     "to release %s -- %s",
                     album.get("title"), album_id, release_id,
                     "Lidarr could not be read" if lost < 0 else
-                    "%d file(s) it holds now are not on that release and "
-                    "would lose their Lidarr record" % lost)
+                    "the %d file(s) it holds now would lose their track"
+                    % lost)
                 return False
         for r in releases:
             r["monitored"] = (r.get("id") == release_id)
@@ -397,41 +409,40 @@ class LidarrClient:
             logger.error("set_album_monitored_release failed: %s", exc)
             return False
 
+    def _files_held(self, album_id: int) -> int:
+        """How many tracks of the album have their file right now; -1 when
+        Lidarr could not be read (an outage is not an answer). Never from the
+        album's statistics: after a release switch they still described the
+        old release (`Allred / Covers, Volume II`: 0 of 10, 12 filed)."""
+        gen = getattr(self, "failure_generation", 0)
+        held = sum(1 for t in (self.list_tracks_for_album(album_id) or [])
+                   if t.get("hasFile"))
+        return held if getattr(self, "failure_generation", 0) == gen else -1
+
     def _switch_orphans(self, album: Dict[str, Any], release_id: int) -> int:
         """How many of the files the album holds right now would lose their
-        Lidarr record if `release_id` became its monitored release; -1 when
-        Lidarr could not be read (an outage is not an answer).
+        track if `release_id` became its monitored release; -1 when Lidarr
+        could not be read.
 
-        Tracks are per release: a file-holding track whose recording is not
-        on the new release keeps its file on disk and loses the record -- the
-        file is then neither filed nor unmapped, and every later import onto
-        its path fails on DestinationAlreadyExists. On 5 Nov the library audit
-        filed Jagged Little Pill's 29 files on its 29-track release at 14:30;
-        five minutes later the record step for an Assembly staging folder read
-        the album from a snapshot ("no files"), switched it to the 12-track
-        release, and all 29 were gone from Lidarr while still in the folder."""
+        All of them, whatever is on the new release: a file belongs to a track
+        ROW, every release has its own rows, and Lidarr carries no file over.
+        On a changed release its AlbumEditedService empties the rows of the
+        release now monitored and rescans for files without a row -- those of
+        the old release still have theirs, so they are not looked at. They are
+        then neither filed nor unmapped, and every later import onto their
+        path fails on DestinationAlreadyExists. Until 22 Dec 2026 a switch was
+        let through when the new release had the same recordings.
+
+        Read live: on 5 Nov the library audit filed Jagged Little Pill's 29
+        files on its 29-track release at 14:30; five minutes later the record
+        step for an Assembly staging folder read the album from a snapshot
+        ("no files") and switched it to the 12-track release."""
         album_id = int(album.get("id") or 0)
-        cur = next((r.get("id") for r in (album.get("releases") or [])
-                    if r.get("monitored")), None)
-        if not album_id or cur == release_id:
+        cur = {r.get("id") for r in (album.get("releases") or [])
+               if r.get("monitored")}
+        if not album_id or cur == {release_id}:
             return 0
-        st = album.get("statistics")
-        if isinstance(st, dict) and "trackFileCount" in st \
-                and not int(st.get("trackFileCount") or 0):
-            return 0                    # read just now: it holds nothing
-        gen = getattr(self, "failure_generation", 0)
-        held = [t for t in (self.list_tracks_for_album(album_id) or [])
-                if t.get("hasFile")]
-        if getattr(self, "failure_generation", 0) != gen:
-            return -1
-        if not held:
-            return 0
-        want = {t.get("foreignRecordingId") for t in
-                (self.list_tracks_for_release(album_id, release_id) or [])
-                if t.get("foreignRecordingId")}
-        if getattr(self, "failure_generation", 0) != gen or not want:
-            return -1
-        return sum(1 for t in held if t.get("foreignRecordingId") not in want)
+        return self._files_held(album_id)
 
     def heal_multi_release_albums(self) -> List[int]:
         """Repair every album that has more than one monitored release; returns
@@ -1495,15 +1506,13 @@ class LidarrClient:
         """Drop the files whose import would orphan files already filed.
 
         Lidarr makes the release a ManualImport names the album's monitored
-        release; tracks are per release, so a file-holding track whose
-        recording is not on the new release loses its file -- still on disk,
-        with no Lidarr record. On 30 Sep a compilation forced into 'ABBA'
+        release; tracks are per release and no file is carried over, so the
+        files filed on the old one no longer count (_switch_orphans). On 30 Sep a compilation forced into 'ABBA'
         (1975) moved it from its 11-track release to an 18-track one, and 13
         of its files were orphaned; every later import onto their paths then
         failed on DestinationAlreadyExists. A file is sent only when its
-        release is the monitored one, or the album holds no file yet, or
-        every file-holding track's recording is also on the new release. An
-        album Lidarr cannot be asked about sends nothing."""
+        release is the monitored one, or the album holds no file yet. An album
+        Lidarr cannot be asked about sends nothing."""
         targets: Dict[int, set] = {}
         for f in files:
             try:
@@ -1525,24 +1534,17 @@ class LidarrClient:
                 if not rid or rid in monitored:
                     continue
                 if held is None:
-                    held = [t for t in (self.list_tracks_for_album(album_id) or [])
-                            if t.get("hasFile")]
-                want = {t.get("foreignRecordingId") for t in
-                        (self.list_tracks_for_release(album_id, rid) or [])
-                        if t.get("foreignRecordingId")}
-                if getattr(self, "failure_generation", 0) != gen:
-                    refused.add((album_id, rid))
-                    continue
-                if not held or (want and all(
-                        t.get("foreignRecordingId") in want for t in held)):
+                    held = self._files_held(album_id)
+                if not held:
                     continue
                 refused.add((album_id, rid))
+                if held < 0:
+                    continue
                 logger.warning(
                     "ManualImport: not sending file(s) for album %r (%s) on "
                     "release %s -- switching to it would orphan %d file(s) "
                     "already in the library", album.get("title"), album_id,
-                    rid, sum(1 for t in held
-                             if t.get("foreignRecordingId") not in want))
+                    rid, held)
         if not refused:
             return files
 

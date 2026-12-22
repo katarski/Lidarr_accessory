@@ -58,19 +58,20 @@ class ReleaseSwitchGuard(unittest.TestCase):
         with self.assertLogs(L.logger, "WARNING") as logs:
             self.assertFalse(c.set_album_monitored_release(37, 555))
         self.assertEqual(puts, [])
-        self.assertIn("17 file(s)", logs.output[0])
+        self.assertIn("29 file(s)", logs.output[0])
 
-    def test_a_release_carrying_every_held_recording_is_switched_to(self):
+    def test_a_release_carrying_every_held_recording_is_refused_too(self):
+        # Lidarr files per release and carries nothing over (22 Dec 2026).
         bigger = REL_555 + [{"id": 600 + i, "foreignRecordingId": "live-%d" % i}
                             for i in range(17)]
         c, puts = _client(ALBUM, HELD, {555: bigger})
-        self.assertTrue(c.set_album_monitored_release(37, 555))
-        self.assertEqual(len(puts), 1)
+        with self.assertLogs(L.logger, "WARNING"):
+            self.assertFalse(c.set_album_monitored_release(37, 555))
+        self.assertEqual(puts, [])
 
-    def test_an_album_holding_nothing_switches_without_reading_tracks(self):
+    def test_an_album_holding_nothing_switches(self):
         empty = dict(ALBUM, statistics={"trackFileCount": 0})
-        c, puts = _client(empty, HELD, {})
-        c.list_tracks_for_album = None          # must not be called
+        c, puts = _client(empty, [dict(t, hasFile=False) for t in HELD], {})
         self.assertTrue(c.set_album_monitored_release(37, 555))
         self.assertEqual(len(puts), 1)
 

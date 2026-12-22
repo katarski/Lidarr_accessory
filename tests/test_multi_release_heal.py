@@ -337,6 +337,8 @@ class SwitchWaitsForRefresh(NoSleep):
                 return 200, json.loads(json.dumps(ALBUM))
             if method == "GET" and path == "/api/v1/command":
                 return 200, commands()
+            if method == "GET" and path == "/api/v1/track":
+                return 200, []
             if method == "PUT" and path == "/api/v1/album/17":
                 puts.append(payload)
                 return 200, payload
@@ -390,6 +392,8 @@ class SwitchWaitsForRefresh(NoSleep):
             if method == "GET" and path == "/api/v1/command":
                 polls.append(1)
                 return 200, STARTED if len(polls) < 2 else []
+            if method == "GET" and path == "/api/v1/track":
+                return 200, []
             if method == "PUT" and path == "/api/v1/album/17":
                 puts.append(payload)
                 return 200, payload
@@ -418,6 +422,7 @@ class WithoutInit(unittest.TestCase):
         self.assertEqual(c.heal_multi_release_albums(), [])
         puts = []
         c.get_album = lambda i: json.loads(json.dumps(ALBUM))
+        c.list_tracks_for_album = lambda i: []
         c._put = lambda path, body: puts.append(body)
         self.assertTrue(c.set_album_monitored_release(17, 191))
         self.assertEqual(len(puts), 1)
