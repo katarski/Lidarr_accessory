@@ -77,6 +77,16 @@ class DiscographyHoldsAWantedAlbum(unittest.TestCase):
         self.assertEqual(self._verify(["D/A/01.mp3"], None)[0],
                          "reject:single-album")
 
+    def test_one_whose_contents_nobody_sends_is_not_taken(self):
+        # 'Prince - Live 1991-1993', 'Barry Manilow -Discography' ...: the
+        # album search refuses such a torrent, the artist search took it
+        for missing in (None, [("MPLSoUND", 9, 1)]):
+            self.assertEqual(self._verify([], missing)[0],
+                             "reject:no-metadata(dead swarm)")
+
+    def test_without_a_client_to_ask_it_is_taken(self):
+        self.assertEqual(self.o._verify_discography(None, "h", "T")[0], "accept")
+
 
 class JunkOnlySelection(unittest.TestCase):
     def test_a_selected_txt_does_not_keep_the_torrent(self):

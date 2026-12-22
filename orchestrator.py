@@ -15650,8 +15650,8 @@ class Orchestrator:
                 logger.debug("pause failed for %s: %s", thash[:12], exc)
         if not files:
             logger.warning(
-                "interactive search: %s -- no torrent metadata after %ds; "
-                "accepting it UNVERIFIED (contents unknown)", label, timeout)
+                "interactive search: %s -- no torrent metadata after %ds",
+                label, timeout)
         return files
 
     def _verify_torrent(self, qbt, thash: str, expected: int, label: str,
@@ -16546,7 +16546,10 @@ class Orchestrator:
             return "accept", 0
         files = self._await_torrent_files(qbt, thash, tname)
         if not files:
-            return "accept", 0
+            # Nobody sent its file list: a dead swarm, as in _verify_torrent.
+            # Accepted here until 22 Dec 2026: seven of the eight taken so in
+            # three days sat at 0% for a day until the reaper blocklisted them.
+            return "reject:no-metadata(dead swarm)", 0
         audio = [f for f in files
                  if os.path.splitext(str(f.get("name") or ""))[1].lower()
                  in _ALL_AUDIO_EXTS]
