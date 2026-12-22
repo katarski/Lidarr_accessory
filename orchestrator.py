@@ -11097,11 +11097,10 @@ class Orchestrator:
         return built
 
     def _albums_by_folder(
-        self, artist_id: int,
+        self, files: Optional[Sequence[Dict[str, Any]]],
     ) -> Optional[Dict[Tuple[str, str], Dict[int, int]]]:
         """(artist folder, album folder) -> {album id: files of it Lidarr has
-        there}; None when Lidarr could not say."""
-        files = self.lidarr.list_trackfiles_for_artist(artist_id)
+        there}, from an artist's track files; None when Lidarr could not say."""
         if files is None:
             return None
         root = self.cfg.library_root_windows
@@ -11228,9 +11227,15 @@ class Orchestrator:
 
         # Per-artist album index, lazily built when we first need it.
         album_index_by_artist: Dict[int, Dict[str, List[Dict[str, Any]]]] = {}
-        # Per artist: how many of each album's files lie in each folder. Read
-        # only for an artist with several albums of one title.
-        folder_albums_by_artist: Dict[int, Optional[Dict[Any, Any]]] = {}
+        # Per artist: the files Lidarr has (None: it could not say). Read only
+        # for an artist with several albums of one title, or to be repaired.
+        artist_files: Dict[int, Optional[List[Dict[str, Any]]]] = {}
+
+        def _files_of_artist(artist_id: int) -> Optional[List[Dict[str, Any]]]:
+            if artist_id not in artist_files:
+                artist_files[artist_id] = (
+                    self.lidarr.list_trackfiles_for_artist(artist_id))
+            return artist_files[artist_id]
 
         def _album_index(
             artist_id: int,
@@ -11277,11 +11282,9 @@ class Orchestrator:
                               and (target in key or key in target)), None)
             if not found:
                 return None
-            if len(found) > 1 and artist_id not in folder_albums_by_artist:
-                folder_albums_by_artist[artist_id] = self._albums_by_folder(
-                    artist_id)
-            return self._album_of_folder(
-                found, album_dir, folder_albums_by_artist.get(artist_id))
+            by_folder = (self._albums_by_folder(_files_of_artist(artist_id))
+                         if len(found) > 1 else None)
+            return self._album_of_folder(found, album_dir, by_folder)
 
         discrepancies: List[List[str]] = []
         new_actions: List[tuple] = []  # (album_dir, row_index)
@@ -11538,6 +11541,37 @@ class Orchestrator:
                                 action_taken = self._switch_to_fitting_release(
                                     album_rec, aid, album_dir, budget=deluxe_budget)
                                 raise _AuditSkip()
+                            # A file Lidarr holds for ANOTHER album is that
+                            # album's. Both 'Dragon Age II' (12/12 and 17/29)
+                            # lie in one folder, and 'Machines of Our Disgrace
+                            # (2016)' holds the files of its instrumentals:
+                            # each would have been emptied to fill the other.
+                            others: set = set()
+                            if album_rec is not None:
+                                held = _files_of_artist(aid)
+                                if held is None:
+                                    action_taken = ("deferred (Lidarr could not "
+                                                    "list the artist's files)")
+                                    raise _AuditSkip()
+                                others = {
+                                    str(f.get("path")) for f in held
+                                    if int(f.get("albumId") or 0)
+                                    != int(album_rec["id"])}
+                                audios = [
+                                    p for p in audios
+                                    if self.lidarr.windows_to_lidarr(p)
+                                    not in others]
+                                if not audios:
+                                    action_taken = ("every file is another "
+                                                    "album's in Lidarr")
+                                    raise _AuditSkip()
+
+                            def _probe(**kw):
+                                return [
+                                    c for c in
+                                    self.lidarr.manual_import_candidates(
+                                        lidarr_path, **kw)
+                                    if str(c.get("path")) not in others]
                             # Re-check album state LIVE before acting.
                             # The cached index may be stale; if Lidarr now
                             # shows tracks imported, skip -- don't touch
@@ -11651,7 +11685,7 @@ class Orchestrator:
                                 self.lidarr.refresh_artist(aid)
 
                             _bail_if_green("pre-candidates")
-                            cands = self.lidarr.manual_import_candidates(lidarr_path)
+                            cands = _probe()
                             importable = _pick_importable(cands)
 
                             # NOTE: "release-cycling" is intentionally gone.
@@ -11729,9 +11763,7 @@ class Orchestrator:
                                         _bail_if_green("post-force-release-set")
                                         # A probe cached before the flip maps
                                         # files to the OLD release.
-                                        cands = self.lidarr.manual_import_candidates(
-                                            lidarr_path, force=True,
-                                        )
+                                        cands = _probe(force=True)
                                     _bail_if_green("pre-positional-import")
                                     pos_cmd = self.lidarr.manual_import_positional(
                                         cands, tracks_rel, album_id,

@@ -27,6 +27,7 @@ def _orch(root, state, touched, rows):
     o.lidarr = SimpleNamespace(
         failure_generation=0,
         list_albums_for_artist=lambda aid: [ALBUM],
+        list_trackfiles_for_artist=lambda aid: [],
         get_album=lambda i: ALBUM,
         refresh_artist=lambda aid: touched.append("refresh"),
         set_album_auto_switch=lambda i, v: touched.append("put"),

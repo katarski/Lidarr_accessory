@@ -36,6 +36,7 @@ class SameTitledAlbums(unittest.TestCase):
         self.albums = [A1996, A2011]
         self.files = []                 # what Lidarr has: (album id, folder)
         self.filed, self.rows, self.asked = [], [], []
+        self.cands, self.by_place, self.sent = [], [], []
 
     def _folder(self, name, n):
         d = self.root / "Inner Circle" / name
@@ -51,8 +52,8 @@ class SameTitledAlbums(unittest.TestCase):
 
         def files(aid):
             self.asked.append(aid)
-            return [{"albumId": i, "path": str(self.root / "Inner Circle" / f / "x.mp3")}
-                    for i, f in self.files]
+            return [{"albumId": i, "path": str(self.root / "Inner Circle" / f / n)}
+                    for i, f, n in ((*x, "x.mp3")[:3] for x in self.files)]
         o.lidarr = SimpleNamespace(
             failure_generation=0,
             list_albums_for_artist=lambda aid: self.albums,
@@ -61,7 +62,8 @@ class SameTitledAlbums(unittest.TestCase):
             get_album=lambda i: next(a for a in self.albums if a["id"] == i),
             refresh_artist=lambda aid: None,
             set_album_auto_switch=lambda i, v: None,
-            manual_import_candidates=lambda p, **k: [],
+            manual_import_candidates=lambda p, **k: self.cands,
+            manual_import_positional=lambda c, *a: self.by_place.append(c) or 1,
             windows_to_lidarr=str, lidarr_to_windows=str)
         o._audit_load_report = lambda p: (True, set())      # act mode
         o._build_lidarr_artist_index = lambda: {"inner circle": {"id": 5}}
@@ -71,8 +73,11 @@ class SameTitledAlbums(unittest.TestCase):
         o._prefer_lossless_in_album = lambda *a: None
         o._align_release_to_disk = lambda *a, **k: None
         o._import_library_folder_by_tracknumber = (
-            lambda rec, aid, audios, *a, **k: self.filed.append(
+            lambda rec, aid, audios, *a, **k: self.sent.extend(
+                p.name for p in audios) or self.filed.append(
                 (rec["id"], audios[0].parent.name)))
+        o._positional_release = lambda i, cands, who: (
+            (1, [{"id": 1}], 1) if cands else None)
         o._album_from_tags = lambda a: ""
         o.audit_library_vs_lidarr()
 
@@ -91,6 +96,30 @@ class SameTitledAlbums(unittest.TestCase):
         self._folder("Da Bomb (2011)", 13)
         self._audit()
         self.assertEqual(self.filed, [(29664, "Da Bomb (2011)")])
+
+    def test_another_albums_files_are_never_filed(self):
+        # Both 'Dragon Age II' (12/12 and 2/4 here) lie in one folder.
+        self.albums = [_album(1, "Da Bomb", 2011, 2, 2), _album(2, "Da Bomb", 2011, 3, 6)]
+        d = self._folder("Da Bomb (2011)", 6)
+        self.files = [(1, d.name, "01.mp3"), (1, d.name, "02.mp3"), (2, d.name, "03.mp3"),
+                      (2, d.name, "04.mp3"), (2, d.name, "05.mp3")]
+        self._audit()
+        self.assertEqual(self.sent, ["03.mp3", "04.mp3", "05.mp3", "06.mp3"])
+
+    def test_an_empty_album_does_not_take_its_instrumentals_files(self):
+        # Circle of Dust / Machines of Our Disgrace (2016).
+        self.albums = [_album(1, "Da Bomb (instrumentals)", 2017, 3, 3),
+                       _album(2, "Da Bomb", 2016, 0, 3)]
+        d = self._folder("Da Bomb (2016)", 3)
+        self.files = [(1, d.name, "%02d.mp3" % i) for i in (1, 2, 3)]
+        self.cands = [{"path": str(p)} for p in sorted(d.iterdir())]
+        self._audit()
+        self.assertEqual((self.by_place, self.sent), ([], []))
+        self.assertIn("another album's", self.rows[0][7])
+        self.files = []                             # nobody's: filed as before
+        (self.state / "r.seen.json").unlink()
+        self._audit()
+        self.assertEqual(len(self.by_place), 1)
 
     def test_an_unread_file_list_still_leaves_the_year(self):
         self._folder("Da Bomb (2011)", 13)
