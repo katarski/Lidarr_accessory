@@ -82,7 +82,7 @@ class AuditRemembersWhatItDid(unittest.TestCase):
             o.lidarr.manual_import_positional = (
                 lambda *a: touched.append("position") or 5)
             o._import_library_folder_by_tracknumber = (
-                lambda rec, aid, audios: by_title.append(len(audios)) or 77)
+                lambda rec, aid, audios, **k: by_title.append(len(audios)) or 77)
             o.audit_library_vs_lidarr()
             self.assertNotIn("position", touched)
             self.assertEqual(by_title, [5])
@@ -148,7 +148,7 @@ class AuditRemembersWhatItDid(unittest.TestCase):
             touched, rows, filed = [], [], []
             o = _orch(Path(tmp) / "Music", state, touched, rows)
             o._import_library_folder_by_tracknumber = (
-                lambda rec, aid, audios: filed.extend(
+                lambda rec, aid, audios, **k: filed.extend(
                     str(p.relative_to(album)) for p in audios) or 77)
             o.audit_library_vs_lidarr()
             self.assertEqual(sorted(filed),

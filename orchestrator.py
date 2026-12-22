@@ -7664,7 +7664,7 @@ class Orchestrator:
 
     def _import_library_folder_by_tracknumber(
         self, album_rec: Dict[str, Any], artist_id: int, audios: List[Path],
-        import_mode: str = "move",
+        import_mode: str = "move", length_tolerance: float = 0.0,
     ) -> Optional[int]:
         """
         Import a LIBRARY folder by pairing each file to its track. Returns the
@@ -7689,7 +7689,8 @@ class Orchestrator:
         When the folder's titles contradict the album -- under
         verify_track_titles_reject of the titled files are songs of this
         release -- nothing is imported: that is the wrong album, not a
-        partial one.
+        partial one. With `length_tolerance` (the audit, for files already in
+        the library) a file must also be as long as its track, in seconds.
 
         The audit's existing fallback pairs files to tracks by SORTED POSITION,
         which is only safe when the folder is complete. `Gloria Estefan /
@@ -7744,7 +7745,8 @@ class Orchestrator:
                          key=lambda t: _ints(t))
         if not ordered:
             return None
-        pairs = self._pair_files_to_tracks(ordered, audios, _ints)
+        pairs = self._pair_files_to_tracks(ordered, audios, _ints,
+                                           length_tolerance)
         if pairs is None:
             logger.info(
                 "audit: NOT importing %r -- the files' song titles contradict "
@@ -7811,7 +7813,8 @@ class Orchestrator:
         r"unknown|cd|disc|disk|side)\d*|\d{0,3})$")
 
     def _pair_files_to_tracks(self, ordered: List[Dict[str, Any]],
-                              audios: List[Path], _ints) -> Optional[list]:
+                              audios: List[Path], _ints,
+                              length_tolerance: float = 0.0) -> Optional[list]:
         """[(file, track)] for the files that belong on EMPTY tracks of this
         release, or None when the titles say it is the wrong album.
 
@@ -7822,7 +7825,14 @@ class Orchestrator:
         tags can be wrong where the filename is right (TRON: Ares' "07 - A
         Question of Trust" is tagged "I Know You Can Feel It"). Titles are
         folded across scripts, so Latin transliterations meet Cyrillic
-        metadata."""
+        metadata.
+
+        `length_tolerance` (seconds, 0 = off): a file of another length is not
+        the track, whatever it is called, and when most are of another length
+        none is taken. What lies unfiled in a library folder is often there
+        because an older import filed it wrong and tagged it so: in `Da Bomb
+        (2011)` every song bears the title of the one before it, and `Episode
+        II` has the 362 s 'Everything' as '(Epilogue)', which lasts 157 s."""
         from song_harvest import norm_title
         by_pos = {i: t for i, t in enumerate(ordered, 1)}
         by_disc: Dict[tuple, Dict[str, Any]] = {}
@@ -7901,6 +7911,21 @@ class Orchestrator:
                 out.append(by_pos[n])
             return out
 
+        lengths = [0, 0]                     # of another length, as long
+
+        def as_long(p: Path, tracks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            """`tracks` that last as long as file `p`, where both are known."""
+            secs = (self._audio_duration_seconds(p)
+                    if length_tolerance and tracks else None)
+            if not secs:
+                return tracks
+            fit = [t for t in tracks if not t.get("duration") or abs(
+                float(t["duration"]) / 1000.0 - secs) <= length_tolerance]
+            if fit[:1] and not fit[0].get("duration"):
+                return fit
+            lengths[bool(fit)] += 1
+            return fit
+
         used: set = set()
         pairs: list = []
         titled = agreed = 0
@@ -7926,9 +7951,9 @@ class Orchestrator:
             if not cands:
                 continue                    # already in the library (or a dupe)
             nums = [t for t in numbered(p) if t in cands]
-            fits = same_version(p, k, cands, nums)
+            fits = as_long(p, same_version(p, k, cands, nums))
             if not fits:
-                continue                    # the version it is has its file
+                continue        # the version it is has its file, or is longer
             t = fits[0]
             used.add(int(t["id"]))
             pairs.append((p, t))
@@ -7943,11 +7968,16 @@ class Orchestrator:
         if untitled and ((titled >= 3 and agreed / float(titled) >= accept)
                          or (not titled and len(audios) == len(ordered))):
             for p in untitled:
-                nums = [t for t in numbered(p)
-                        if not filled(t) and int(t["id"]) not in used]
+                nums = as_long(p, [t for t in numbered(p) if not filled(t)
+                                   and int(t["id"]) not in used])
                 if nums:
                     used.add(int(nums[0]["id"]))
                     pairs.append((p, nums[0]))
+        if sum(lengths) >= 4 and lengths[0] > lengths[1]:
+            logger.info("audit: %d of %d files are not as long as the songs "
+                        "they are named after -- none of them is filed",
+                        lengths[0], sum(lengths))
+            return []
         return pairs
 
     @staticmethod
@@ -11820,7 +11850,7 @@ class Orchestrator:
                                            or rec)
                                     _bail_if_green("pre-tracknumber-import", rec)
                                     tn_cmd = self._import_library_folder_by_tracknumber(
-                                        rec, aid, audios)
+                                        rec, aid, audios, length_tolerance=5.0)
                                     if tn_cmd:
                                         cmd_id = tn_cmd
                                         action_taken = (

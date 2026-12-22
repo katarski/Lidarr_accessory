@@ -131,6 +131,38 @@ class Pairing(unittest.TestCase):
                   numbers={f.name: (1, i) for i, f in enumerate(files, 1)})
         self.assertEqual(_run(o, files), {files[1].name: 102})
 
+    def _lengths(self, titles, secs, files, filled=()):
+        tracks = _tracks(titles, filled=filled)
+        for t, s in zip(tracks, secs):
+            t["duration"] = s * 1000
+        o = _orch(tracks, [Path("/d/" + n) for n in files])
+        o._audio_duration_seconds = lambda p: files[p.name]
+        o.lidarr.applied = None
+        o._import_library_folder_by_tracknumber(
+            {"id": 1, "title": "Album"}, 5, [Path("/d/" + n) for n in files],
+            length_tolerance=5.0)
+        return {Path(i["path"]).name: i["trackIds"][0]
+                for i in (o.lidarr.applied or [])}
+
+    def test_a_file_of_another_length_is_not_the_song(self):
+        # Episode II: 'Everything' lies there once more, tagged '(Epilogue)'.
+        titles = ["Everything", "Everything (Epilogue)", "Crazy Benny", "Adagio"]
+        self.assertEqual(self._lengths(titles, [361, 157, 200, 0], {
+            "02 - Everything (Epilogue).flac": 361.8,
+            "02 - Everything (Epilogue).mp3": 158.0,
+            "03 - Crazy Benny.mp3": 201.0,
+            "04 - Adagio.mp3": 300.0}, filled={1}),       # length not known
+            {"02 - Everything (Epilogue).mp3": 102, "03 - Crazy Benny.mp3": 103,
+             "04 - Adagio.mp3": 104})
+
+    def test_a_folder_named_one_song_off_is_not_filed(self):
+        # Da Bomb (2011): every file bears the title of the song before it.
+        titles = ["Speak", "Book of Rules", "Romance", "Rockers", "What I See", "Reggae"]
+        secs = [240, 207, 215, 223, 253, 230]
+        files = {"%02d - %s.mp3" % (i, t): float(s) for i, (t, s) in enumerate(
+            zip(titles, [240, 215, 223, 253, 230, 212]), 1)}
+        self.assertEqual(self._lengths(titles, secs, files), {})
+
     def test_a_plain_title_is_the_first_version(self):
         files = [Path("/d/Song.flac")]
         o = _orch(_tracks(["Song (album version)", "Song (live)"]), files,
