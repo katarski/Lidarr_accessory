@@ -325,7 +325,7 @@ class Relink(unittest.TestCase):
         self.assertEqual([len(s) for s in self.sent], [1])
 
     def test_of_several_that_fit_the_lossless_then_the_nearest(self):
-        disc = self.dir / "CD 01"
+        disc = self.dir / "A disc"
         mp3 = self._file("Avril - Sux - 01 - Cannonball", 139, folder=disc, ext=".mp3")
         far = self._file("Avril - Sux - 02 - Cannonball", 142, folder=disc)
         self.right.write_text("140|Cannonball|ft-1")

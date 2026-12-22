@@ -8459,6 +8459,14 @@ class Orchestrator:
                 hit = sum((want & got).values())
                 if hit < 0.9 * n or hit <= before:
                     continue        # it could not hold more than it does now
+                # Nor by the pairing that files them, which tells versions
+                # apart: of ATB's 16 files 15 pair, and the 15 songs were
+                # filed on the bigger release and back again (22 Dec 2026).
+                empty = sorted((dict(x, hasFile=False, trackFileId=0)
+                                for x in rows), key=self._disc_and_number)
+                if len(self._pair_files_to_tracks(
+                        empty, files, self._disc_and_number) or ()) <= before:
+                    continue
                 # A bigger EDITION carries the record Lidarr holds now. On
                 # MusicBrainz `Allred / Covers` shares its release group with
                 # `Covers, Volume II`; the folder held both, and the 12-track
@@ -8526,6 +8534,16 @@ class Orchestrator:
         return ("switched to the %d-track release %s (%d/%d titles); %d file(s) "
                 "filed, %d before" % (n, rid, hit, n, after, before))
 
+    @staticmethod
+    def _disc_and_number(t: Dict[str, Any]) -> Tuple[int, int]:
+        """(medium, number on it) of one of Lidarr's tracks; 0 = not told."""
+        def _n(v):
+            try:
+                return int(str(v).split("/")[0] or 0)
+            except (TypeError, ValueError):
+                return 0
+        return _n(t.get("mediumNumber")), _n(t.get("trackNumber"))
+
     def _import_library_folder_by_tracknumber(
         self, album_rec: Dict[str, Any], artist_id: int, audios: List[Path],
         import_mode: str = "move", length_tolerance: float = 0.0,
@@ -8590,14 +8608,6 @@ class Orchestrator:
         # the shape that exposed this: Lidarr holds 45 tracks over 3 media
         # (16/15/14, each restarting at 1) while the library keeps all 45 files
         # in ONE flat folder tagged disc 1/2/3 with tracks numbered 1..45.
-        def _ints(t):
-            def _n(v):
-                try:
-                    return int(str(v).split("/")[0] or 0)
-                except (TypeError, ValueError):
-                    return 0
-            return _n(t.get("mediumNumber")), _n(t.get("trackNumber"))
-
         # POSITION is derived by ORDERING the release's tracks on
         # (medium, track), never from absoluteTrackNumber -- Lidarr leaves that
         # field empty on this call, and relying on it is what broke the multi-CD
@@ -8606,10 +8616,10 @@ class Orchestrator:
         # `The Two Towers: The Complete Recordings` mapped 16 of 45 files that
         # way -- one CD imported and two silently dropped.
         ordered = sorted([t for t in (tracks or []) if t.get("id")],
-                         key=lambda t: _ints(t))
+                         key=self._disc_and_number)
         if not ordered:
             return None
-        pairs = self._pair_files_to_tracks(ordered, audios, _ints,
+        pairs = self._pair_files_to_tracks(ordered, audios, self._disc_and_number,
                                            length_tolerance)
         if pairs is None:
             logger.info(
