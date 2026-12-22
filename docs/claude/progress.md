@@ -2,6 +2,16 @@
 
 Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest first, unchanged. Commit ids are DANIEL's or the scratch clone's as each entry says.
 
+## 2026-12-22 17:56 Deployed 17:12: guard-20261222-bughunt8 (10e5e7b); first pass clean
+
+- New: the harvest refuses a song whose fingerprint names another album's recording; the set-aside step also judges folders of one to three songs; songs that play a file put aside are linked to the lossless one, and those put-aside files are hidden from Lidarr.
+- First pass 17:12-17:53: 846 artists, 8254 album folders, 22 handled, 0 failed. 111,848 audio files before and after, no file name gone; 178 files moved into `.superseded_by_lossless`, 5 into `.set_aside`.
+- Three folders set aside as planned: 13328 (3 songs), 48084 (1), 29661 (1), recordings of complete albums. No other album fell, no release switched.
+- Album record 48070 ("Stevie Wonder's Greatest Hits, Vol. 2", 0 songs, not monitored) was deleted by Lidarr itself: "not found in metadata". Lidarr logged five MediaFileDeletionService errors (parent folder already moved); the same line came 60 times in the 7 days before.
+- ATB "Movin' Melodies" (46425): 6 of 6 links right (titles, lengths). **Open, older than this version:** songs 8-11, 13, 14 play MP3s although FLACs of the same title and length lie in the folder under other track numbers; song 15 ("Signum remix", 455 s) has an MP3 of 193 s
+  (the plain version), FLAC 13 (454 s) is the right one. The lossless step pairs by position, not by title and length.
+- Suite 993/993. Undo ONLY with guard-20261222-undo5 (669d631), never plain bughunt5: it does not know the hidden folders.
+
 ## 2026-12-22 05:59 Deployed 05:59: guard-20261222-bughunt5 (999ceea)
 
 - New: a song whose title is a number is filed ("0=2", "26"); titles in brackets are paired ("(Interval 1)", "Everything (Epilogue)"); a torrent that can only bring songs the album already has is dropped, not blocklisted ("This Desert Life", "Life Happens"); "prefer lossless" no longer puts the right MP3 aside for a FLAC of another length (27 songs on 10 albums had that; nothing is moved back).
