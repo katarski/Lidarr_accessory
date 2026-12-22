@@ -299,6 +299,21 @@ class LidarrClient:
             return False
         if bool(album.get("anyReleaseOk")) == bool(enabled):
             return True  # already at desired state, no PUT needed
+        if enabled:
+            # Turning it on makes Lidarr unlink EVERY file of the album and
+            # scan the artist again (its AlbumEditedService). On 22 Dec 2026
+            # the audit emptied 'Gladiator' (22 files) so, and Lidarr's next
+            # refresh deleted a compilation (94 files) as an empty album.
+            st = album.get("statistics")
+            have = st.get("trackFileCount") if isinstance(st, dict) else None
+            if have is None:
+                have = sum(1 for t in self.list_tracks_for_album(album_id)
+                           if t.get("hasFile"))
+            if have:
+                logger.info("anyReleaseOk stays off on album %s: it holds %s "
+                            "file(s), and Lidarr would unlink them", album_id,
+                            have)
+                return False
         album["anyReleaseOk"] = bool(enabled)
         try:
             self._put(f"/api/v1/album/{album_id}", album)
