@@ -251,6 +251,10 @@ These are load-bearing. Most exist because something went wrong once.
   old one, `_superseded_by_lossless`, was scanned, and 393 songs ended up on a
   file put aside in it; the audit empties the old folders, a few per pass. A
   file without a copy of its title and length in the album stays there.
+- **A lossless twin may carry another number or lie in another disc folder.**
+  Then the title with its version, the length and the sound must agree before
+  the song gets it, one album per pass (`library_audit_relink_albums`). Not
+  sure (two mixes of one song, a title twice on the release) = nothing changes.
 - **The quarantine cannot nest inside itself.** Quarantined paths are excluded
   both when the audit collects an album's files and inside the mover, so no
   caller can reintroduce it. It once reached 71 levels deep, with ~1.9k

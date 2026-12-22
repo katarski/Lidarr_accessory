@@ -8,12 +8,14 @@ lossless twin was known, the moved file was new, so that one got the song back.
 FakeLidarr below is modelled after that source: a scan, an import of a file in
 the artist's own folder, a rename."""
 import os
+import random
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -178,6 +180,7 @@ class PutAside(unittest.TestCase):
         self.o._audio_duration_seconds = secs_of
         self.seen, self.songs, self.folders = {}, [3], [10]
         self.held = None
+        self.prints, self.read = {}, []
 
     @staticmethod
     def _t(n, title, secs):
@@ -500,6 +503,210 @@ class PutAside(unittest.TestCase):
         self.li.list_trackfiles_for_artist = lambda a: self.fail("asked")
         self.assertEqual(self._empty(), "")
 
+    # -- the lossless one under another number -------------------------------
+
+    def _tune(self, p, tune, noise=0.02):
+        """What `p` sounds like: masterings of one tune differ in some bits."""
+        bits, own = random.Random(tune), random.Random(str(p))
+        self.prints[str(p)] = [
+            bits.getrandbits(32) ^ sum((own.random() < noise) << i for i in range(32))
+            for _ in range(400)]
+        return p
+
+    def _numbered(self, flac="07 - Song.flac", secs=200, tune="song", noise=0.02,
+                  title="Song", **k):
+        """ATB: the MP3s of 15 songs, the FLACs of an edition of 13."""
+        self._track(1)["title"] = title
+        self.mp3 = self._tune(self._file("A - Album - 08 - %s.mp3" % title, 200,
+                                         track=self._track(1)), "song")
+        self.flac = self._tune(self._file("A - Album - " + flac, secs, **k), tune, noise)
+
+    def _number(self):
+        with mock.patch("acoustid_client.raw_fingerprint",
+                        lambda p, fpcalc: self.read.append(p) or self.prints.get(p)):
+            return self.o._lossless_under_another_number(
+                self.dir, 5, self.held or (
+                    lambda: self.li.list_trackfiles_for_artist(5)),
+                self.seen, self.songs)
+
+    def _unmoved(self, msg=None):
+        before, was = self._disk(), self.li.of(self._track(1)["title"])
+        self.assertEqual(self._number(), "", msg)
+        self.assertEqual((self._disk(), self.li.sent, self.li.scans), (before, [], []), msg)
+        self.assertEqual(self.li.of(self._track(1)["title"]), was, msg)
+
+    def test_the_song_gets_the_lossless_file_of_another_number(self):
+        self._numbered()
+        self.assertEqual(self._prefer(), 0)          # two names, two songs
+        self.assertIn("1 of 1 song(s)", self._number())
+        self.assertEqual(self.li.of("Song"), "Album (1999)/A - Album - 07 - Song.flac")
+        self.assertEqual(self._disk(), [NEW + "/A - Album - 08 - Song.mp3",
+                                        "A - Album - 07 - Song.flac"])
+        self.assertEqual(self.songs, [2])
+        self.assertEqual(self._number(), "")
+        self.assertEqual(self.songs, [2])
+
+    def test_the_lossless_file_of_another_disc_folder(self):
+        """Moby's 'Wait for Me'; Nas's 'Illmatic' has both in 'CD 01', but the
+        audit's list stops at the MP3s above it."""
+        self._numbered("08 - Song.flac", folder=self.dir / "CD 01")
+        self._number()
+        self.assertEqual(self.li.of("Song"), "Album (1999)/CD 01/A - Album - 08 - Song.flac")
+        self.assertIn(NEW + "/A - Album - 08 - Song.mp3", self._disk())
+
+    def test_a_title_that_is_a_number_goes_by_the_whole_name(self):
+        self._numbered("08 - 40.flac", title="40", folder=self.dir / "CD 01")
+        self._number()
+        self.assertEqual(self.li.of("40"), "Album (1999)/CD 01/A - Album - 08 - 40.flac")
+
+    def test_the_same_number_alone_is_no_twin(self):
+        self._numbered("08 - Other.flac")
+        self._unmoved()
+
+    def test_another_recording_of_the_title_and_length_is_not_the_song(self):
+        """'Chuck Berry's Golden Hits' was recorded again in 1967."""
+        for how, k in (("the original of 1957", dict(tune="1957")),
+                       ("a remix", dict(noise=0.24)), ("the mono mix", dict(noise=0.11)),
+                       ("unreadable", {})):
+            with self.subTest(how):
+                self.setUp()
+                self._numbered(**k)
+                if not k:
+                    self.prints.clear()
+                self._unmoved()
+                self.assertEqual(len(self.read), 2)
+
+    def test_another_version_or_length_is_not_the_song(self):
+        for name, secs in (("07 - Song (live).flac", 200), ("07 - Song [remix].flac", 200),
+                           ("07 - Song.flac", 206), ("07 - Song.flac", 194),
+                           ("07 - Song.flac", 0)):
+            with self.subTest(name, secs=secs):
+                self.setUp()
+                self._numbered(name, secs)
+                self._unmoved()
+                self.assertEqual(self.read, [])      # not even listened to
+
+    def test_a_song_that_plays_a_wrong_file_is_not_made_lossless(self):
+        """John Legend's 'Number One' (191 s) plays 'Money Blown' (280 s)."""
+        self._numbered()
+        for ms in (191000, 0):
+            self._track(1)["duration"] = ms
+            self._unmoved()
+            self.seen.clear()
+
+    def test_a_cut_of_the_recording_is_not_it(self):
+        """Fingerprints hear two minutes: both begin alike, both are near the
+        song's 200 s, and they are 8 s apart."""
+        self._numbered(secs=204)
+        self.mp3.write_text("196|x")
+        self._unmoved()
+
+    def test_a_song_twice_on_the_release_is_not_judged(self):
+        self._numbered()
+        self._track(2).update(title="Song (Live)", duration=200000)
+        self.assertIn("1 of 1", self._number())
+        self.setUp()
+        self._numbered()
+        self._track(2).update(title="Song", duration=200000)
+        self._unmoved()
+
+    def test_of_two_mixes_the_much_nearer_one_or_none(self):
+        """'Citadel' lies there in stereo and in mono: 9 and 7 % off."""
+        self._numbered("01 - Song.flac", noise=0.09)
+        near = self._tune(self._file("A - Album - 09 - Song.flac", 203), "song")
+        self._number()
+        self.assertEqual(self.li.of("Song"), "Album (1999)/" + near.name)
+        self.setUp()
+        self._numbered("01 - Song.flac", noise=0.07)
+        self._tune(self._file("A - Album - 09 - Song.flac", 203), "song", 0.05)
+        self._unmoved()
+
+    def test_a_lossless_file_some_song_has_stays_there(self):
+        self._numbered()
+        self.li.link(self.flac, self._track(2), 1)
+        self._unmoved()
+        self.setUp()
+        self.li.albums[2] = {31: [self._t(41, "Song", 200)]}
+        self._numbered()
+        self.li.link(self.flac, self._track(41, album=2), 2)
+        self.held = lambda: self.li.list_trackfiles_for_album(1)
+        was = self._disk()
+        self._number()
+        self.assertEqual((self._disk(), self.li.sent), (was, []))
+
+    def test_a_lossy_file_no_song_plays_is_left(self):
+        self._numbered()
+        self.li._drop(self.li._record(self.mp3))
+        self._unmoved()
+
+    def test_when_it_waits_it_is_asked_again(self):
+        for how in ("a download open", "import refused", "Lidarr dead",
+                    "no album left this pass", "switched off",
+                    "the artist's files not told", "silent in between"):
+            with self.subTest(how):
+                self.setUp()
+                self._numbered()
+                if how == "a download open":
+                    self.li.open = True
+                elif how == "import refused":
+                    self.li.takes = False
+                elif how == "Lidarr dead":
+                    self.li.dead = True
+                    self.held = lambda: list(self.li._shown())
+                elif how == "no album left this pass":
+                    self.songs = [0]
+                elif how == "the artist's files not told":
+                    self.held = lambda: None
+                elif how == "switched off":
+                    self.o.cfg.prefer_lossless_over_lossy = False
+                elif how == "silent in between":
+                    self.li.list_tracks_for_album = lambda a: setattr(
+                        self.li, "failure_generation", 1) or []
+                before, budget = self._disk(), list(self.songs)
+                self.assertEqual(self._number(), "")
+                self.assertEqual((self._disk(), self.songs), (before, budget))
+                self.assertEqual(self.seen, {})
+
+    def test_what_did_not_fit_is_looked_at_again_after_a_week(self):
+        self._numbered(tune="another")
+        self._unmoved()
+        self.assertEqual(len(self.read), 2)
+        self._unmoved()
+        self.assertEqual(len(self.read), 2)
+        self.seen["lossless:" + str(self.dir)][2] = time.time() - 8 * 86400
+        self._unmoved()
+        self.assertEqual(len(self.read), 4)
+        self._file("03 - Third.flac", 90)            # the folder changed
+        self._unmoved()
+        self.assertEqual(len(self.read), 6)
+
+    def test_an_album_of_one_kind_costs_nothing(self):
+        self._file("01 - Song.flac", 200, track=self._track(1))
+        self.held = lambda: self.fail("asked")
+        self.assertEqual(self._number(), "")
+
+    def test_the_audit_does_it_one_album_a_pass(self):
+        self._numbered()
+        two = self.home / "Two (2001)"
+        self.li.albums[2] = {31: [self._t(41, "Tune", 100)]}
+        self._tune(self._file("08 - Tune.mp3", 100, two, self._track(41, album=2), 2), "two")
+        self._tune(self._file("07 - Tune.flac", 100, two), "two")
+        with mock.patch("acoustid_client.raw_fingerprint",
+                        lambda p, fpcalc: self.prints.get(p)):
+            self._audit()
+            self.assertEqual(self.li.of("Song"), "Album (1999)/" + self.flac.name)
+            self.assertEqual(self.li.of("Tune", 2), "Two (2001)/08 - Tune.mp3")
+            self._audit()
+        self.assertEqual(self.li.of("Tune", 2), "Two (2001)/07 - Tune.flac")
+
+    def test_a_song_lost_ends_it_for_the_pass(self):
+        self._numbered()
+        self.li.manual_import_apply_files = lambda files, **k: (
+            self.li._drop(self.li._record(self.mp3)), 7)[1]
+        with self.assertLogs(orchestrator.logger, "ERROR"):
+            self.assertRaises(RuntimeError, self._number)
+        self.assertTrue(self.mp3.exists() and self.flac.exists())
+
     # -- the audit -----------------------------------------------------------
 
     def _audit(self):
@@ -514,7 +721,8 @@ class PutAside(unittest.TestCase):
         o._lidarr_lookup_artist = lambda name, idx: {"id": 5}
         o._audit_append_rows = lambda f, r: None
         self.li.list_albums_for_artist = lambda a: [dict(
-            self.li.get_album(i), title="Album", releaseDate="1999-01-01",
+            self.li.get_album(i), title={2: "Two"}.get(i, "Album"),
+            releaseDate="1999-01-01",
             statistics={"trackFileCount": self.li.filed(i), "totalTrackCount": 2})
             for i in self.li.albums]
         self.li.manual_import_candidates = lambda p, **k: []

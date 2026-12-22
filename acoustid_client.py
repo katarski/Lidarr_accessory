@@ -30,7 +30,7 @@ import threading
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import requests
 
@@ -75,17 +75,24 @@ def same_recording(a: Optional[List[int]], b: Optional[List[int]]) -> bool:
     agree in 91-98% of the bits, a remix of it in 73%, another take or another
     song in 55-60% (61 Alanis Morissette files, 22 Dec 2026). They may start up
     to 7 s apart; less than 25 s in common says nothing."""
-    if not a or not b:
-        return False
-    for off in range(-60, 61):
+    return any(wrong <= 0.15 for wrong in _bits_apart(a, b))
+
+
+def sound_distance(a: Optional[List[int]], b: Optional[List[int]]) -> float:
+    """The share of bits two raw fingerprints differ in where they agree most;
+    1.0 when they cannot be compared."""
+    return min(_bits_apart(a, b), default=1.0)
+
+
+def _bits_apart(a: Optional[List[int]], b: Optional[List[int]]) -> Iterator[float]:
+    """The share of differing bits, for every start up to 7 s apart that
+    leaves 25 s in common."""
+    for off in range(-60, 61) if a and b else ():
         x, y = a[max(0, off):], b[max(0, -off):]
         n = min(len(x), len(y))
-        if n < 200:
-            continue
-        wrong = sum(bin(x[i] ^ y[i]).count("1") for i in range(0, n, 7))
-        if wrong <= 0.15 * 32 * len(range(0, n, 7)):
-            return True
-    return False
+        if n >= 200:
+            at = range(0, n, 7)
+            yield sum(bin(x[i] ^ y[i]).count("1") for i in at) / (32.0 * len(at))
 
 
 class AcoustIDClient:

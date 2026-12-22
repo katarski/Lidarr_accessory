@@ -6024,9 +6024,16 @@ class Orchestrator:
             lossless.sort(key=self._size_of, reverse=True)
             pairs += [(p, lossless) for p in lossy if not
                       self._lossless_is_another_version(album_id, p, lossless)]
-        if not pairs:
-            return 0
-        no_songs, _, _ = self._songs_to_lossless(artist_id, pairs)
+        return self._lossy_ones_aside(artist_id, pairs)[0] if pairs else 0
+
+    def _lossy_ones_aside(
+        self, artist_id: int, pairs: Sequence[Tuple[Path, Sequence[Path]]],
+    ) -> Tuple[int, bool]:
+        """Give the songs of the lossy files their lossless ones and move the
+        lossy ones no song plays then into QUARANTINE_DIR. `pairs` and the
+        second value (ask again) as in _songs_to_lossless; the first is how
+        many were moved."""
+        no_songs, _, waiting = self._songs_to_lossless(artist_id, pairs)
         moved = 0
         changed: Dict[Path, int] = {}
         for p, lossless in pairs:
@@ -6056,7 +6063,106 @@ class Orchestrator:
                 "prefer-lossless: %s -- moved %d lossy file(s) aside into %s/ "
                 "and asked Lidarr to rescan", folder.name, n,
                 self.QUARANTINE_DIR)
-        return moved
+        return moved, waiting
+
+    def _lossless_under_another_number(
+        self, album_dir: Path, artist_id: int,
+        held: Callable[[], Optional[List[Dict[str, Any]]]],
+        seen: Dict[str, Any], budget: List[int],
+    ) -> str:
+        """The audit's step for a song that plays a lossy file while the
+        lossless one lies in the same album under another number or in another
+        disc folder. _prefer_lossless_in_album goes by the file's name in one
+        folder and takes them for two songs: ATB's 'Don't Stop' is 08 as MP3
+        and 07 as FLAC, of an edition with a track less; Moby's 'Wait for Me'
+        has the MP3s in 'CD 01' and the FLACs above it (22 Dec 2026). What was
+        done, "" for nothing.
+
+        A number says nothing here, so all of this must agree: the title with
+        its version (or the whole file name), the length, both with the song's
+        and with the lossy file's, and the SOUND. Title and length alone would
+        have given four songs of 'Chuck Berry's Golden Hits', recorded again
+        in 1967, the originals of 1956-58. Not judged: a title that is on the
+        release twice, a file some song has. The rest is prefer-lossless: link
+        first, then put aside.
+
+        `budget`: [albums left this pass], shared with _relink_wrong_songs.
+        Looked into once per state of the folder and week: it reads lengths
+        and fingerprints."""
+        from song_harvest import norm_title
+
+        def whole(title: Any) -> str:
+            return norm_title(re.sub(r"[()\[\]{}]", " ", str(title or "")))
+
+        if budget[0] <= 0 or not bool(getattr(
+                self.cfg, "prefer_lossless_over_lossy", True)):
+            return ""
+        files = self._album_audio_everywhere(album_dir)
+        lossless = [p for p in files if p.suffix.lower() in self._LOSSLESS_EXTS]
+        if not lossless or len(lossless) == len(files):
+            return ""
+        key = "lossless:" + str(album_dir)
+        now = self._names_signature(album_dir, files)
+        prev = seen.get(key)
+        if (isinstance(prev, list) and len(prev) >= 4 and prev[0] == now
+                and time.time() - float(prev[2]) < self._AUDIT_SEEN_TTL):
+            return ""
+        gen, at = self._lidarr_generation(), self.lidarr.windows_to_lidarr
+        listed = held()
+        if listed is None:
+            return ""
+        rows = {str(f.get("path")): f for f in listed}
+        titles = {p: self._titles_in_name(p) for p in lossless
+                  if at(p) not in rows}
+        lossy = {rows[at(p)].get("id"): p for p in files if at(p) in rows
+                 and p.suffix.lower() not in self._LOSSLESS_EXTS}
+        pairs: List[Tuple[Path, List[Path]]] = []
+        for album_id in sorted({int(rows[at(p)].get("albumId") or 0)
+                                for p in lossy.values() if titles}):
+            tracks = self.lidarr.list_tracks_for_album(album_id) or []
+            names = [whole(t.get("title")) for t in tracks]
+            for t, name in zip(tracks, names):
+                p = lossy.get(t.get("trackFileId"))
+                if p is None or not name or names.count(name) > 1:
+                    continue
+                like = [x for x in titles if name in titles[x]
+                        or self._same_song_key(x) == self._same_song_key(p)]
+                for secs in (float(t.get("duration") or 0) / 1000.0,
+                             self._audio_duration_seconds(p) if like else None):
+                    like = [x for x in like if self._as_long_as([secs], [x])]
+                twin = self._same_sound(p, like)
+                if twin is not None:
+                    pairs.append((p, [twin]))
+        if self._lidarr_generation() != gen:
+            return ""                        # it could not say: asked again
+        moved = 0
+        if pairs:
+            moved, waiting = self._lossy_ones_aside(artist_id, pairs)
+            if waiting:
+                return ""
+            budget[0] -= 1
+        seen[key] = [now, 0, time.time(), "%d of %d" % (moved, len(pairs))]
+        return ("%d of %d song(s) got the lossless file that lay under another "
+                "number or in another folder, the lossy one went aside" % (
+                    moved, len(pairs))) if pairs else ""
+
+    def _same_sound(self, p: Path, others: Sequence[Path]) -> Optional[Path]:
+        """The one of `others` that is the recording of `p` in the same mix,
+        by their sound. Rips and masterings differ in 2 to 9 % of the bits, the
+        mono and the stereo mix of one take in 7 to 29 % ('Their Satanic
+        Majesties Request' holds both; measured on 234 pairs, 22 Dec 2026). So
+        a tenth is the limit, and of two that pass the nearer must be twice as
+        near: the MP3 of 'Citadel' is 9 % from its own mix, 7 % from the other."""
+        if not others:
+            return None
+        from acoustid_client import raw_fingerprint, sound_distance
+        fpcalc = getattr(getattr(self, "acoustid", None), "fpcalc", None) or "fpcalc"
+        mine = raw_fingerprint(str(p), fpcalc)
+        far = sorted((sound_distance(mine, raw_fingerprint(str(x), fpcalc)), str(x), x)
+                     for x in others)
+        if far[0][0] > 0.10 or (len(far) > 1 and far[1][0] < 2 * far[0][0]):
+            return None
+        return far[0][2]
 
     @staticmethod
     def _size_of(p: Path) -> int:
@@ -12206,6 +12312,21 @@ class Orchestrator:
                         except Exception as exc:  # noqa: BLE001
                             logger.debug("prefer-lossless failed for %s: %s",
                                          album_dir, exc)
+                        aid = int(artist_rec["id"])
+                        try:
+                            done = self._lossless_under_another_number(
+                                album_dir, aid, lambda: _files_of_artist(aid),
+                                audit_seen, relink_budget)
+                        except Exception as exc:  # noqa: BLE001
+                            logger.warning("audit: lossless files under other "
+                                           "numbers in %s: %s -- no more of it "
+                                           "this pass", album_dir, exc)
+                            relink_budget[0] = 0
+                            done = "not finished"
+                        if done:
+                            logger.info("audit: %s -- %s", album_dir, done)
+                            artist_files.pop(aid, None)
+                            audios = [p for p in audios if p.exists()]
                     if album_rec is None:
                         reason = "album not in Lidarr"
                     else:
