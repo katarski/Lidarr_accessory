@@ -412,8 +412,8 @@ class GiveLidarrTheRecord(unittest.TestCase):
         import inspect
         src = inspect.getsource(Orchestrator)
         self.assertIn("record = self._give_lidarr_the_record(", src)
-        self.assertIn('and "record: " not in str(prev[3])))', src)
-        self.assertIn('not (reason == "album not in Lidarr"', src)
+        self.assertIn('and "record: " not in str(prev[3])', src)
+        self.assertIn('and (reason == "album not in Lidarr"', src)
 
     def test_a_folder_a_matched_album_filed_nothing_of_is_asked_too(self):
         # Isaac Hayes's 'Wonderful' was matched to a Lidarr album by name,
@@ -422,7 +422,7 @@ class GiveLidarrTheRecord(unittest.TestCase):
         import inspect
         src = inspect.getsource(Orchestrator)
         self.assertIn('record = ""\n                                '
-                      'if reason == "album not in Lidarr":\n', src)
+                      'if (reason == "album not in Lidarr"\n', src)
         self.assertNotIn("if rec is None and album_rec is None:", src)
 
 

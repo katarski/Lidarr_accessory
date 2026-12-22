@@ -7670,6 +7670,22 @@ class Orchestrator:
         return "set aside: all %d file(s) are songs of %r, now in %s" % (
             len(audios), other.get("title"), to)
 
+    def _filed_elsewhere(self, album_rec: Optional[Dict[str, Any]],
+                         album_dir: Path,
+                         held: Optional[List[Dict[str, Any]]]) -> bool:
+        """The album this folder was matched to by name has all its files in
+        another folder: this one is another record of the same name. Hildegard
+        Knef's 'Ich bin den weiten Weg gegangen' is an album of 1974 and a box
+        of 2005 (96 files); without the box in Lidarr its folder was matched to
+        the 1974 album, whose titles refuse it, and nothing gave Lidarr the box
+        (22 Dec 2026)."""
+        if album_rec is None:
+            return False
+        here = self.lidarr.windows_to_lidarr(album_dir).rstrip("/") + "/"
+        mine = [str(f.get("path") or "") for f in held or []
+                if f.get("albumId") == album_rec.get("id")]
+        return bool(mine) and not any(p.startswith(here) for p in mine)
+
     def _set_aside_folder(self, album_dir: Path) -> Optional[Path]:
         """Move a library folder as it is into SET_ASIDE_DIR and have Lidarr
         look: it drops the files that are gone, and the album is searched for
@@ -11742,11 +11758,15 @@ class Orchestrator:
                              and isinstance(prev, list) and len(prev) >= 4
                              and prev[0] == disk_sig and prev[1] == lidarr_n
                              and time.time() - float(prev[2]) < self._AUDIT_SEEN_TTL
-                             # judged before the record step existed
-                             and not (reason == "album not in Lidarr"
-                                      and str(prev[3]).startswith(("no-importable",
-                                                                   "no-candidates"))
-                                      and "record: " not in str(prev[3])))
+                             # judged before the record step was asked
+                             and not (str(prev[3]).startswith(("no-importable",
+                                                               "no-candidates"))
+                                      and "record: " not in str(prev[3])
+                                      and (reason == "album not in Lidarr"
+                                           or self._filed_elsewhere(
+                                               album_rec, album_dir,
+                                               _files_of_artist(
+                                                   int(artist_rec["id"]))))))
                 if unchanged:
                     action_taken = ("unchanged since it was last acted on (%s) "
                                     "-- not repeated" % str(prev[3] or "?")[:60])
@@ -12066,7 +12086,10 @@ class Orchestrator:
                                 # 13/13 in the replay) were matched so and
                                 # never asked.
                                 record = ""
-                                if reason == "album not in Lidarr":
+                                if (reason == "album not in Lidarr"
+                                        or self._filed_elsewhere(
+                                            album_rec, album_dir,
+                                            _files_of_artist(aid))):
                                     if record_budget[0] <= 0:
                                         action_taken = "deferred (per-pass limit)"
                                         raise _AuditSkip()
