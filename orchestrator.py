@@ -14311,9 +14311,11 @@ class Orchestrator:
         return (min(max(0, seeders), 100) * w
                 + min(max(0, leechers), 50) * 0.3 * w)
 
-    def _artist_album_titles(self, artist_id, exclude=None) -> List[str]:
+    def _artist_album_titles(self, artist_id, exclude=None,
+                             complete: bool = False) -> List[str]:
         """
         The titles of every album Lidarr has for this artist but `exclude`,
+        or of those it has every song of (`complete`),
         asked once per interactive-search pass (the pass resets the cache).
         A failed ask is not cached and reads as []: the sibling rule of
         _title_relation then does not apply, and nothing is recorded.
@@ -14328,11 +14330,38 @@ class Orchestrator:
         if got is None:
             gen = self._lidarr_generation()
             rows = self.lidarr.list_albums_for_artist(key) or []
-            got = [(a.get("id"), str(a.get("title") or "")) for a in rows]
+            got = [(a.get("id"), str(a.get("title") or ""),
+                    0 < int((a.get("statistics") or {}).get("totalTrackCount") or 0)
+                    <= _album_track_file_count(a)) for a in rows]
             if self._lidarr_generation() == gen:
                 cache[key] = got
-        return [t for i, t in got
-                if exclude is None or i is None or int(i) != int(exclude)]
+        return [t for i, t, whole in got if (whole or not complete)
+                and (exclude is None or i is None or int(i) != int(exclude))]
+
+    def _names_owned_album(self, artist: str, artist_id, title: str,
+                           gap: str) -> str:
+        """The album of the artist that release `title` names and the library
+        holds complete, or "". For a release that does not name `gap`, the
+        album it is tried for: 'Jagged Little Pill [25th Anniversary Deluxe
+        Edition]' is 0.66 like the cast recording of that name, over the floor,
+        and was grabbed for it again and again, seven of its kind within a
+        minute (22 Dec 2026). Of the 48 grabs of three days that did not name
+        their gap this leaves out 28, each an album the library had complete.
+
+        A word of the gap that the other album has not speaks for the gap:
+        'Jagged Little Pill (Broadway Cast)' stays."""
+        title = self._GENRE_PREFIX_RE.sub("", title)
+        have, titles = set(titlematch.words(title)), self._artist_album_titles(artist_id)
+        for t in self._artist_album_titles(artist_id, complete=True):
+            own = set(titlematch.words(gap)) - set(titlematch.words(t))
+            if any(w in have and len(w) > 1 and not titlematch.is_decor(w)
+                   and w not in self._TITLE_STOPWORDS for w in own):
+                continue
+            if titlematch.album_naming(
+                    title, t, artist,
+                    titlematch.more_specific_albums(t, titles)) == "named":
+                return t
+        return ""
 
     def _rank_releases(
         self, releases, artist: str, album: str, blocklisted,
@@ -14349,9 +14378,9 @@ class Orchestrator:
         _score/_seeders/_quality/_title_ratio/_lossless attached, best first.
         """
         rec = album_rec or {}
+        artist_id = rec.get("artistId") or (rec.get("artist") or {}).get("id")
         specific = titlematch.more_specific_albums(album, self._artist_album_titles(
-            rec.get("artistId") or (rec.get("artist") or {}).get("id"),
-            exclude=rec.get("id")))
+            artist_id, exclude=rec.get("id")))
         blocked = set(blocklisted or [])
         prefer_lossless = bool(self.cfg.interactive_search_require_lossless)
         floor = float(self.cfg.interactive_search_min_title_ratio)
@@ -14365,6 +14394,7 @@ class Orchestrator:
         own_not_album = bool(self._not_an_album_reason(album))
         dropped_junk: List[str] = []
         dropped_video: List[str] = []
+        dropped_owned: List[str] = []
         dropped_dead = 0
         scored: List[Dict[str, Any]] = []
         # Short-artist guard, mirroring the artist-level search. Only for names
@@ -14446,6 +14476,11 @@ class Orchestrator:
                 dropped_dead += 1
                 continue
             ratio = self._title_relation(artist, album, title, specific)
+            owned = ratio < 1.0 and self._names_owned_album(
+                artist, artist_id, title, album)
+            if owned:
+                dropped_owned.append(f"{title} [{owned}]")
+                continue
             # (a) Swarm health is a first-class ranking signal now (was a token
             # seeders/10 nudge), so among releases of the right album the
             # healthiest wins.
@@ -14465,6 +14500,13 @@ class Orchestrator:
                 artist, album, len(dropped_junk),
                 "; ".join(dropped_junk[:3])
                 + (" ..." if len(dropped_junk) > 3 else ""))
+        if dropped_owned:
+            logger.info(
+                "interactive search: %s / %s -- skipped %d release(s) named "
+                "after another album, which is complete: %s",
+                artist, album, len(dropped_owned),
+                "; ".join(dropped_owned[:3])
+                + (" ..." if len(dropped_owned) > 3 else ""))
         if dropped_dead:
             logger.info(
                 "interactive search: %s / %s -- skipped %d release(s) with "
@@ -17017,6 +17059,7 @@ class Orchestrator:
         dropped_video_a = 0
         dropped_wrong_artist = 0
         dropped_rejected_a: List[str] = []
+        dropped_owned_a: List[str] = []
         scored: List[Dict[str, Any]] = []
         for raw in releases or []:
             if not _is_torrent_release(raw):
@@ -17142,6 +17185,12 @@ class Orchestrator:
             single_match = best_ratio >= floor
             if not (is_disco or single_match):
                 continue                      # nothing of value here
+            if not is_disco and best_ratio < 1.0:
+                owned = self._names_owned_album(
+                    artist, artist_id, title, best_match[0])
+                if owned:
+                    dropped_owned_a.append(f"{title} [{owned}]")
+                    continue
             fill = 0
             if is_disco:
                 est = info["count"] or (info["span"] + 1 if info["span"] else 0)
@@ -17192,6 +17241,12 @@ class Orchestrator:
                 "interactive search: %s -- refused %d VIDEO release(s) at the "
                 "artist scope (concert film / rip, not audio)",
                 artist, dropped_video_a)
+        if dropped_owned_a:
+            logger.info(
+                "interactive search: %s -- skipped %d release(s) named after an "
+                "album that is complete: %s", artist, len(dropped_owned_a),
+                "; ".join(dropped_owned_a[:3])
+                + (" ..." if len(dropped_owned_a) > 3 else ""))
         if dropped_wrong_artist:
             logger.info(
                 "interactive search: %s -- refused %d release(s) the indexer "
