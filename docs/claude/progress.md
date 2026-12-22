@@ -2,6 +2,12 @@
 
 Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest first, unchanged. Commit ids are DANIEL's or the scratch clone's as each entry says.
 
+## 2026-12-22 04:38 Deployed: guard-20261222-bughunt4 (613e29f)
+
+- New: (1) an incomplete album whose folder holds only recordings of another, complete album of the artist (length, then fingerprints compared here) has its folder renamed to `/music/Music/.set_aside/<artist>/<album>`; nothing deleted; never for an album Lidarr's refresh would drop at 0 files (type, status, exclusion list). Replay: Jagged Little Pill cast 13328 and Natalie Cole Christmas With You 44111, no other. (2) A release already taken for an album is passed over for 30 days unless more is missing. (3) A half-loaded log no longer blocks a purge. (4) A folder that is another record of a filed album's name goes to the record step (brings back the Knef box).
+- First pass of guard-20261222-unlink (04:02-04:23): 64 songs filed in 6 albums, no album fell, no release switch.
+- Suite 880/880. Undo: `git revert -m 1 613e29f`, deploy with a new tag; a set-aside folder: move it back, rescan. Never start an image older than guard-20261222-unlink.
+
 ## 2026-12-22 03:41 Deployed: guard-20261222-unlink (3e60d03); the container runs again
 
 - Rule now: anyReleaseOk is never turned on and the monitored release never changed for an album that holds files (counted live from its tracks; Lidarr unreadable = refused), in all callers and in ManualImport. Only `_switch_to_fitting_release` (Dan's deluxe order of 1 Oct) still may: it files the folder again, compares the counts, goes back, and no longer tries a release that cannot give more files.
