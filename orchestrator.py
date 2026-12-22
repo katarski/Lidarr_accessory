@@ -15673,6 +15673,8 @@ class Orchestrator:
                     # release with badly named files may be offered again.
                     return (f"unsure:songs-partly-match"
                             f"({matched}/{total})"), info
+                if self._holds_only_filed_songs(files, int(album_id), info):
+                    return f"unsure:every-song-filed-already({ac})", info
                 # The songs ARE this album -- allow it even when the file
                 # count differs from Lidarr's expectation (bonus tracks, a
                 # different pressing, an extra intro/outro file).
@@ -15688,6 +15690,52 @@ class Orchestrator:
         if ac > 0:
             return "accept", info                      # unknown expected count
         return "reject:no-audio", info
+
+    def _holds_only_filed_songs(self, files: List[Dict[str, Any]],
+                                album_id: int, info: Dict[str, Any]) -> bool:
+        """Whether a torrent can only bring songs the album has: each of its
+        files is another song that is filed, and no song that is missing is
+        among them. 'This Desert Life' (11 of 12, without its 'Hidden Track')
+        and 'Life Happens' (14 of 15) were taken three and four times in three
+        days, every time the same songs. False when Lidarr cannot say, and
+        when the torrent is lossless and a filed song is not: that is a gain."""
+        try:
+            gen = self._lidarr_generation()
+            rows = self.lidarr.list_tracks_for_album(album_id) or []
+            media = self.lidarr.album_trackfile_media(album_id) or []
+            if self._lidarr_generation() != gen or not media:
+                return False
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("filed songs of album %s not read: %s", album_id, exc)
+            return False
+        if info["is_lossless"] and not all(
+                str(q).lower().startswith(self._LOSSLESS_QUALITY_PREFIXES)
+                for _c, q in media):
+            return False
+        names = [self._norm_title(os.path.splitext(os.path.basename(
+                     str(f.get("name") or "")))[0]) for f in files
+                 if os.path.splitext(str(f.get("name") or ""))[1].lower()
+                 in _ALL_AUDIO_EXTS]
+
+        def close(name: str, title: str) -> bool:
+            return difflib.SequenceMatcher(None, title, name).ratio() >= 0.82
+
+        held, missing = [], []
+        for t in rows:
+            title = self._norm_title(t.get("title") or "")
+            if not title:
+                return False                 # '?': cannot be looked for
+            (held if t.get("hasFile") or t.get("trackFileId") else missing).append(title)
+        if not missing or not all(names) or any(
+                t in n or n in t or close(n, t) for n in names for t in missing):
+            return False
+        for n in names:                      # one song for each file, whole words
+            t = max((t for t in held if f" {t} " in f" {n} " or close(n, t)),
+                    key=len, default=None)
+            if t is None:
+                return False
+            held.remove(t)
+        return bool(names)
 
     @staticmethod
     def _blocklists(verdict: str) -> bool:
