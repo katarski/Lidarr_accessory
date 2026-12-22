@@ -5935,6 +5935,35 @@ class Orchestrator:
         # file in its folder and was quarantined as superseded.
         return titlematch.key(p.stem)
 
+    def _lossless_is_another_version(self, album_id: int, lossy: Path,
+                                     lossless: List[Path]) -> bool:
+        """Whether none of the `lossless` files called like `lossy` may take
+        its place: each is more than 5 s longer or shorter, and none is as long
+        as the song in Lidarr. The name alone set 27 right songs aside: of
+        Enrique Iglesias's 'Oyeme' (260 s) a FLAC of 136 s was kept and the MP3
+        of 261 s put away. A lossless file as long as the song wins as before:
+        then the lossy one is the wrong recording (97 of them). When Lidarr
+        cannot say how long the song is, both files stay."""
+        secs = self._audio_duration_seconds(lossy)
+        others = [self._audio_duration_seconds(p) for p in lossless]
+        if not secs or not all(others) or any(
+                abs(x - secs) <= 5.0 for x in others):
+            return False
+        names = {str(p) for p in [lossy, *lossless]}
+        try:
+            ids = {f.get("id") for f in
+                   self.lidarr.list_trackfiles_for_album(album_id) or []
+                   if str(Path(self.lidarr.lidarr_to_windows(
+                       str(f.get("path") or "")))) in names}
+            song = next((float(t.get("duration") or 0) / 1000.0 for t in
+                         self.lidarr.list_tracks_for_album(album_id) or []
+                         if t.get("trackFileId") and t["trackFileId"] in ids), 0.0)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("prefer-lossless: length of %s not known: %s",
+                         lossy.name, exc)
+            return True
+        return not song or not any(abs(x - song) <= 5.0 for x in others)
+
     def _prefer_lossless_in_album(
         self, album_rec: Dict[str, Any], artist_id: int, audios: List[Path],
     ) -> int:
@@ -5942,7 +5971,8 @@ class Orchestrator:
         Where a song exists as BOTH lossless and lossy in one album folder,
         keep the lossless and move the lossy one aside. Returns how many were
         moved. A lossy file with no lossless twin is never touched -- that is
-        the "lossy only when no lossless can be found" half of the rule.
+        the "lossy only when no lossless can be found" half of the rule. Nor is
+        one whose lossless namesake is another version of the song.
         """
         if not bool(getattr(self.cfg, "prefer_lossless_over_lossy", True)):
             return 0
@@ -5979,6 +6009,8 @@ class Orchestrator:
                        if p.exists() else 0)
             quarantine = folder / self.QUARANTINE_DIR
             for p in lossy:
+                if self._lossless_is_another_version(album_id, p, lossless):
+                    continue
                 try:
                     quarantine.mkdir(parents=True, exist_ok=True)
                     target = quarantine / p.name
