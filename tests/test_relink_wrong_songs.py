@@ -1,0 +1,505 @@
+"""A song that plays another song's file gets its own, lying unfiled beside it.
+
+Avril Lavigne's 'Cannonball' (139 s) played 'Complicated' (247 s) with the right
+file in the same folder; 291 songs in 58 folders on 22 Dec 2026. Lidarr is
+modelled as its source reads (3.1.6): a file below the artist's own folder is
+linked where it is, one from anywhere else DELETES the file the track has."""
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import audio_open  # noqa: E402
+from lidarr import LidarrClient  # noqa: E402
+from orchestrator import Orchestrator  # noqa: E402
+
+FLAC = {"quality": {"id": 6, "name": "FLAC"}}
+
+
+class Relink(unittest.TestCase):
+    """'Sux' has three songs: 'Cannonball' (139 s) has the file of the bonus
+    song 'Complicated' (247 s), its own lies beside it. A file is written as
+    '<seconds>|<tag title>|<track id in the tag>'."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "Music"
+        self.report = Path(tmp.name) / "r.csv"
+        self.dir = self.root / "Avril" / "Sux (2022)"
+        self.dir.mkdir(parents=True)
+        self.tracks = {1: [self._track(1, "Cannonball", 139),
+                           self._track(2, "Bois Lie", 163),
+                           self._track(3, "Love Sux", 185)]}
+        self.files = {}                      # id -> (path, album)
+        self.wrong = self._file("Avril - Sux - 13 - Complicated", 247, "Cannonball", "ft-1")
+        self.right = self._file("Avril - Sux - 01 - Cannonball", 139, "Cannonball", "ft-1")
+        self._link(1, self.wrong)
+        self._link(2, self._file("Avril - Sux - 02 - Bois Lie", 163, "Bois Lie", "ft-2"))
+        self._link(3, self._file("Avril - Sux - 03 - Love Sux", 185, "Love Sux", "ft-3"))
+        self.albums = [self._album(1, "Sux")]
+        self.home = str(self.root / "Avril")
+        self.queue, self.commands, self.sent, self.rows = [], [], [], []
+        self.fitted, self.per_pass, self.takes = [], 3, True
+        self.act = True
+
+    def _album(self, i, title):
+        return {"id": i, "title": title, "releaseDate": "2022-01-01"}
+
+    @staticmethod
+    def _track(n, title, secs):
+        return {"id": n, "title": title, "duration": secs * 1000,
+                "trackNumber": str(n), "trackFileId": 0,
+                "foreignTrackId": "ft-%d" % n, "foreignRecordingId": "rec-%d" % n}
+
+    def _file(self, name, secs, tag="", tid="", folder=None):
+        p = (folder or self.dir) / (name + ".flac")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("%s|%s|%s" % (secs, tag, tid))
+        return p
+
+    def _link(self, track_id, path, album=1):
+        t = next(t for t in self.tracks[album] if t["id"] == track_id)
+        for i, (p, _) in list(self.files.items()):
+            if p == str(path):
+                del self.files[i]
+        n = max(self.files, default=100) + 1
+        self.files[n] = (str(path), album)
+        t["trackFileId"] = n
+
+    def _of(self, track_id, album=1):
+        """The name of the file the track has."""
+        n = next(t for t in self.tracks[album] if t["id"] == track_id)["trackFileId"]
+        return Path(self.files[n][0]).name if n in self.files else None
+
+    def _linked(self, album=None):
+        ids = {t["trackFileId"] for ts in self.tracks.values() for t in ts}
+        return [{"id": i, "path": p, "albumId": a} for i, (p, a) in
+                self.files.items() if i in ids and album in (None, a)]
+
+    def _unmapped(self):
+        """/trackfile?unmapped=true: no track of any artist has them."""
+        ids = {t["trackFileId"] for ts in self.tracks.values() for t in ts}
+        has = {p for i, (p, _) in self.files.items() if i in ids}
+        return {str(p): FLAC for p in self.root.rglob("*.flac")
+                if str(p) not in has}
+
+    def _stats(self, i):
+        return {"trackFileCount": sum(bool(t["trackFileId"]) for t in self.tracks[i]),
+                "totalTrackCount": len(self.tracks[i])}
+
+    def _get_album(self, i):
+        return dict(next(a for a in self.albums if a["id"] == i),
+                    statistics=self._stats(i), artist={"path": self.home},
+                    releases=[{"id": 8, "monitored": False}, {"id": 9, "monitored": True}])
+
+    def _import(self, files):
+        self.sent.append(files)
+        if not self.takes:
+            return None
+        for f in files:
+            old = next(t["trackFileId"] for t in self.tracks[f["albumId"]]
+                       if t["id"] == f["trackIds"][0])
+            if not f["path"].startswith(self.home + "/") or f["replaceExistingFiles"]:
+                Path(self.files[old][0]).unlink()
+            self._link(f["trackIds"][0], f["path"], f["albumId"])
+        return 55
+
+    def _lidarr(self):
+        li = LidarrClient.__new__(LidarrClient)
+        li.failure_generation = 0
+        li.queue_list = lambda: self.queue
+        li._get = lambda path, **k: self.commands
+        for name, f in dict(
+                list_albums_for_artist=lambda aid: [self._get_album(a["id"]) for a in self.albums],
+                list_trackfiles_for_artist=lambda aid: self._linked(),
+                list_trackfiles_for_album=lambda i: self._linked(i) or [],
+                unmapped_files=lambda: self._unmapped(),
+                list_tracks_for_album=lambda i: [dict(t) for t in self.tracks[i]],
+                get_album=self._get_album,
+                manual_import_candidates=lambda p, **k: [],
+                refresh_artist=lambda a: None,
+                set_album_auto_switch=lambda i, v: None,
+                manual_import_apply_files=self._import,
+                wait_for_command=lambda c, **k: {"status": "completed"},
+                windows_to_lidarr=str, lidarr_to_windows=str).items():
+            setattr(li, name, f)
+        return li
+
+    def _audit(self, **cfg):
+        o = Orchestrator.__new__(Orchestrator)
+        o.cfg = SimpleNamespace(
+            library_root_windows=self.root, library_audit_report_file=self.report,
+            **(cfg or {"library_audit_relink_albums": self.per_pass}))
+        o.lidarr = self.li = self._lidarr()
+        o._audit_load_report = lambda p: (self.act, set())
+        o._audit_write_marker = lambda: None
+        o._build_lidarr_artist_index = lambda: {"avril": {"id": 5}}
+        o._lidarr_lookup_artist = lambda name, idx: {"id": 5}
+        o._audit_append_rows = lambda f, r: self.rows.extend(r)
+        o._prefer_lossless_in_album = lambda *a: None
+        o._set_aside_wrong_songs = lambda *a: ""
+        o._switch_to_fitting_release = lambda rec, *a, **k: self.fitted.append(rec["id"]) or "-"
+
+        def part(p, n):
+            return Path(p).read_text().split("|")[n]
+        o._audio_duration_seconds = lambda p: float(part(p, 0) or 0) or None
+        o._tag_title = lambda p: part(p, 1)
+        o._tag_is_lidarrs = lambda p, ts: part(p, 2) in [t["foreignTrackId"] for t in ts]
+        before = sorted(p for p in self.root.rglob("*") if p.is_file())
+        out = o.audit_library_vs_lidarr()
+        self.assertEqual(sorted(p for p in self.root.rglob("*") if p.is_file()), before)
+        return out
+
+    def _stays(self, msg=None):
+        was = self._of(1)
+        self._audit()
+        self.assertEqual(self.sent, [], msg)
+        self.assertEqual(self._of(1), was, msg)
+
+    # -- what it does ------------------------------------------------------
+
+    def test_the_right_file_is_linked_and_no_file_goes(self):
+        self._audit()
+        self.assertEqual([self._of(n) for n in (1, 2, 3)],
+                         [self.right.name, "Avril - Sux - 02 - Bois Lie.flac",
+                          "Avril - Sux - 03 - Love Sux.flac"])
+        self.assertEqual(self.sent, [[{
+            "path": str(self.right), "artistId": 5, "albumId": 1,
+            "albumReleaseId": 9, "trackIds": [1], "quality": FLAC,
+            "disableReleaseSwitching": False, "additionalFile": False,
+            "replaceExistingFiles": False}]])
+        self.assertEqual(self.rows[-1][-1], "re-linked 1 of 1 song(s) that had "
+                         "another song's file (3 filed, 3 before)")
+
+    def test_an_incomplete_album_and_disc_folders_too(self):
+        self.tracks[1].append(self._track(4, "Dare to Love Me", 210))
+        self.right.unlink()
+        self.right = self._file("01 - Cannonball", 141, "Cannonball", "ft-1",
+                                self.dir / "CD 01")
+        self._audit()
+        self.assertEqual(self._of(1), self.right.name)
+
+    def test_the_wrong_file_may_lie_in_another_records_folder(self):
+        # Erasure's 'The Circus' plays four files of 'EBX2'
+        self.wrong.unlink()
+        self.wrong = self._file("14 - The Circus (Bareback Rider Mix)", 247,
+                                folder=self.root / "Avril" / "EBX2")
+        self._link(1, self.wrong)
+        self._file("Avril - Sux - 14 - Sk8er Boi", 206)
+        self._audit()
+        self.assertEqual(self._of(1), self.right.name)
+
+    def test_a_live_take_or_a_remix_is_not_the_song(self):
+        for name in ("01 - Cannonball (live at the Roxy)", "01 - Cannonball (acoustic version)"):
+            with self.subTest(name):
+                self.setUp()
+                self.wrong.unlink()
+                self._link(1, self._file(name, 247, "Cannonball", "ft-1"))
+                self._audit()
+                self.assertEqual(self._of(1), self.right.name)
+
+    def test_a_number_before_the_title_in_the_name(self):
+        self.right.unlink()
+        self.right = self._file("Avril - 4 - 01 - Cannonball", 139)
+        self._audit()
+        self.assertEqual(self._of(1), self.right.name)
+
+    # -- what keeps it from acting -----------------------------------------
+
+    def test_a_file_as_long_as_its_song_stays(self):
+        self.wrong.write_text("144|Cannonball|ft-1")
+        self._stays()
+
+    def test_an_unknown_length_is_not_judged(self):
+        self.wrong.write_text("0|Cannonball|ft-1")
+        self._stays("the filed one")
+        self.setUp()
+        self.tracks[1][0]["duration"] = 0
+        self._stays("the song")
+        self.setUp()
+        self.right.write_text("0|Cannonball|ft-1")
+        self._stays("the unfiled one")
+
+    def test_a_file_named_like_the_song_stays(self):
+        # another take of it, maybe the one he wants
+        for name in ("13 - Cannonball", "13 - Canonball", "Avril - Sux - 13 - Cannonball!"):
+            with self.subTest(name):
+                self.setUp()
+                self.wrong.unlink()
+                self._link(1, self._file(name, 247, "Cannonball", "ft-1"))
+                self._stays()
+
+    def test_a_tag_lidarr_did_not_write_is_heard(self):
+        self.wrong.write_text("247|Cannonball|")
+        self._stays()
+        for tag in ("Complicated|", "|", "Love Sux|ft-3"):
+            with self.subTest(tag):
+                self.setUp()
+                self.wrong.write_text("247|" + tag)
+                self._audit()
+                self.assertEqual(self._of(1), self.right.name)
+
+    def test_two_that_fit_are_no_answer(self):
+        self._file("Avril - Sux - 01 - Cannonball", 139, folder=self.dir / "CD 01")
+        self._stays()
+
+    def test_another_version_is_not_the_right_one(self):
+        for name in ("01 - Cannonball (live)", "01 - Cannonball (remix)",
+                     "01 - Cannonball [demo]", "01 - Cannonball (instrumental)"):
+            with self.subTest(name):
+                self.setUp()
+                self.right.unlink()
+                self._file(name, 139)
+                self._stays()
+        self.setUp()
+        self.tracks[1][0]["title"] = "Cannonball (radio edit)"
+        self._stays("the song is the version, the file does not say so")
+
+    def test_another_length_is_not_the_right_one(self):
+        self.right.write_text("145|Cannonball|ft-1")
+        self._stays()
+
+    def test_a_right_one_tagged_as_another_song_stays(self):
+        for tag in ("Avalanche|", "Avalanche|ft-99", "Cannonball (live)|"):
+            with self.subTest(tag):
+                self.setUp()
+                self.right.write_text("139|" + tag)
+                self._stays()
+        self.setUp()                         # Lidarr had it as 'Love Sux' once
+        self.right.write_text("139|Love Sux|ft-3")
+        self._audit()
+        self.assertEqual(self._of(1), self.right.name)
+
+    def test_a_song_twice_on_the_release_stays(self):
+        self.tracks[1].append(self._track(4, "Cannonball", 140))
+        self._stays()
+
+    def test_a_file_another_album_has_stays(self):
+        self.albums.append(self._album(2, "Greatest"))
+        self.tracks[2] = [self._track(21, "Cannonball", 139)]
+        self._link(21, self.right, 2)
+        self._stays()
+        self.assertEqual(self._of(21, 2), self.right.name)
+
+    def test_a_file_linked_since_the_pass_began_stays(self):
+        self.albums.append(self._album(2, "Greatest"))
+        self.tracks[2] = [self._track(21, "Cannonball", 139)]
+        real = self._unmapped
+
+        def unmapped():
+            self._link(21, self.right, 2)
+            return real()
+        self._unmapped = unmapped
+        self._stays()
+
+    def test_a_file_another_artist_has_stays(self):
+        # ten of Roberta Flack's files lie in Donny Hathaway's folder
+        self.tracks[7] = [self._track(71, "Cannonball", 139)]
+        self._link(71, self.right, 7)
+        real = self._linked
+        self._linked = lambda album=None: [f for f in real(album) if f["albumId"] != 7]
+        self._stays()
+
+    def test_what_lidarr_cannot_say_waits(self):
+        for what in ("_unmapped", "_linked"):
+            with self.subTest(what):
+                self.setUp()
+                real = getattr(self, what)
+                setattr(self, what, lambda *a: None)
+                self._stays()
+                setattr(self, what, real)
+                self._audit()                        # not remembered
+                self.assertEqual(self._of(1), self.right.name)
+
+    def test_a_file_outside_the_artists_own_folder_is_never_sent(self):
+        # Lidarr would take it as an upgrade and delete the one it replaces
+        for home in ("/elsewhere/Avril", "", "Avri", "Avril/Su"):
+            with self.subTest(home):
+                self.setUp()
+                self.home = home if home[:1] in ("", "/") else str(self.root / home)
+                self._stays()
+
+    def test_an_album_with_an_open_import_waits(self):
+        job = {"name": "ManualImport", "status": "started",
+               "body": {"files": [{"albumId": 1}]}}
+        for what in (dict(queue=[{"albumId": 1, "artistId": 5}]),
+                     dict(queue=[{"albumId": None, "artistId": 5}]),
+                     dict(commands=[job]), dict(commands=[dict(job, status="queued")]),
+                     dict(commands=None)):           # Lidarr did not say
+            with self.subTest(what):
+                self.setUp()
+                self.__dict__.update(what)
+                self._stays()
+                self.queue, self.commands = [], []
+                self._audit()                        # not remembered: tried again
+                self.assertEqual(self._of(1), self.right.name)
+
+    def test_others_downloads_do_not_hold_it_up(self):
+        self.queue = [{"albumId": 3, "artistId": 5}, {"albumId": None, "artistId": None}]
+        self.commands = [{"name": "ManualImport", "status": "completed",
+                          "body": {"files": [{"albumId": 1}]}},
+                         {"name": "ManualImport", "status": "started",
+                          "body": {"files": [{"albumId": 3}]}},
+                         {"name": "RefreshArtist", "status": "started", "body": {}}]
+        self._audit()
+        self.assertEqual(self._of(1), self.right.name)
+
+    def test_the_switch_turns_it_off(self):
+        self.per_pass = 0
+        self._stays()
+        self._audit(library_audit_skip_unchanged=True)      # not set at all
+        self.assertEqual(self.sent, [])
+
+    def test_a_dry_run_changes_nothing(self):
+        self.act = False
+        self._stays()
+
+    def test_a_file_without_a_quality_is_not_sent(self):
+        # none: Lidarr dies on it (NullReferenceException); "Unknown": any
+        # download would count as better and replace it
+        for q in (None, {}, {"quality": {"id": 0, "name": "Unknown"}}):
+            with self.subTest(q):
+                self.setUp()
+                self._unmapped = lambda: {str(self.right): q}
+                self._stays()
+
+    def test_without_one_monitored_release_nothing_is_sent(self):
+        real = self._get_album
+        for on in ([], [8, 9]):
+            with self.subTest(on):
+                self.setUp()
+                self._get_album = lambda i: dict(real(i), releases=[
+                    {"id": r, "monitored": r in on} for r in (8, 9)])
+                self._stays()
+
+    # -- how often ---------------------------------------------------------
+
+    def _second_album(self):
+        d = self.root / "Avril" / "Two (2023)"
+        self.albums.append(self._album(2, "Two"))
+        self.tracks[2] = [self._track(21, "Avalanche", 200)]
+        self._link(21, self._file("02 - Bite Me", 170, folder=d), 2)
+        return self._file("01 - Avalanche", 200, folder=d)
+
+    def test_only_so_many_albums_a_pass(self):
+        second, self.per_pass = self._second_album(), 1
+        self._audit()
+        self.assertEqual(self._of(1), self.right.name)
+        self.assertEqual(self._of(21, 2), "02 - Bite Me.flac")
+        self._audit()
+        self.assertEqual(self._of(21, 2), second.name)
+
+    def test_a_link_lidarr_takes_back_is_sent_again_after_a_week_only(self):
+        self._audit()
+        for _ in range(3):
+            self._link(1, self.wrong)
+            with mock.patch.object(Orchestrator, "_names_signature",
+                                   lambda *a: str(time.monotonic())):
+                self._audit()                        # looked into every time
+        self.assertEqual(len(self.sent), 1)
+        week = time.time() + 7 * 86400 + 60
+        with mock.patch("orchestrator.time.time", lambda: week):
+            self._audit()
+            self._audit()
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(self._of(1), self.right.name)
+
+    def test_a_folder_is_looked_into_once_per_state(self):
+        self.right.write_text("145|Cannonball|ft-1")         # nothing fits
+        self._audit()
+        read = []
+        with mock.patch.object(Orchestrator, "_wrongly_filed",
+                               lambda *a: read.append(1) or []):
+            self._audit()
+            self.assertEqual(read, [])
+            self._file("04 - Avalanche", 200)
+            self._audit()
+            self.assertEqual(read, [1])
+
+    def test_the_file_taken_off_may_be_the_right_one_of_another(self):
+        self.tracks[1][1].update(title="Complicated", duration=247000)
+        self._audit()
+        self.assertEqual((self._of(1), self._of(2)),
+                         (self.right.name, "Avril - Sux - 02 - Bois Lie.flac"))
+        self._audit()
+        self.assertEqual(self._of(2), self.wrong.name)
+
+    def test_a_refused_import_is_asked_again(self):
+        self.takes = False
+        self._audit()
+        self.takes = True
+        self._audit()
+        self.assertEqual(self._of(1), self.right.name)
+
+    def test_an_album_that_lost_a_song_ends_it_for_the_pass(self):
+        self._second_album()
+        real = self._import
+
+        def loses(files):
+            self._import = real
+            cmd = real(files)
+            self.tracks[1][2]["trackFileId"] = 0
+            return cmd
+        self._import = loses
+        with self.assertLogs("orchestrator", "ERROR") as log:
+            self._audit()
+        self.assertIn("left 2 of 3 filed song(s)", log.output[0])
+        self.assertEqual(len(self.sent), 1)
+
+    def test_a_lidarr_gone_silent_after_it_is_no_alarm(self):
+        self._second_album()
+        real = self._import
+
+        def then_silent(files):
+            cmd = real(files)
+            self.li.failure_generation += 1
+            self.li.list_tracks_for_album = lambda i: []
+            return cmd
+        self._import = then_silent
+        with self.assertNoLogs("orchestrator", "ERROR"):
+            self._audit()
+        self.assertIn("could not be asked how it went", self.rows[0][-1])
+
+    # -- the audit's other steps -------------------------------------------
+
+    def test_the_usual_repair_goes_on_when_nothing_is_wrong(self):
+        self.wrong.write_text("139|Cannonball|ft-1")
+        self._audit()
+        self.assertEqual(self.fitted, [1])
+
+    def test_it_comes_the_pass_after_and_is_not_remembered_as_done(self):
+        self._audit()
+        self.assertEqual(self.fitted, [])
+        self._audit()
+        self.assertEqual(self.fitted, [1])
+
+    def test_an_open_import_does_not_stop_it(self):
+        self.queue = [{"albumId": 1}]
+        self._audit()
+        self.assertEqual(self.fitted, [1])
+
+
+class WhoseTag(unittest.TestCase):
+    def _is(self, tags, track):
+        with mock.patch.object(audio_open, "File", lambda p, easy=True: tags):
+            return Orchestrator._tag_is_lidarrs(Path("x.flac"), [{}, track])
+
+    def test_only_a_tracks_id_makes_it_lidarrs(self):
+        t = {"foreignTrackId": "ft-1", "foreignRecordingId": "rec-1"}
+        self.assertTrue(self._is({"musicbrainz_releasetrackid": ["ft-1"]}, t))
+        self.assertTrue(self._is({"musicbrainz_trackid": ["rec-1"]}, t))
+        self.assertFalse(self._is({"musicbrainz_trackid": ["rec-2"]}, t))
+        self.assertFalse(self._is({"title": ["Cannonball"]}, t))
+        self.assertFalse(self._is({"musicbrainz_trackid": [""]}, {}))
+        self.assertFalse(self._is(None, t))
+
+
+if __name__ == "__main__":
+    unittest.main()

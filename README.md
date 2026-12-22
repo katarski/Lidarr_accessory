@@ -429,6 +429,12 @@ browser could post to it.
 under-registered check imports them by explicit track id. If it hasn't yet, its
 pass runs every `library_audit_interval_seconds`.
 
+**A song plays another song.** When its file is more than 5 s off the song and
+named otherwise, and one unfiled file of the album's folder has the song's title
+and length, the audit links that one (`library_audit_relink_albums` albums per
+pass, 0 = off). No file is moved or deleted; Lidarr rewrites the linked file's
+tags, as it does for every file it links.
+
 **A cue splits over and over.** It shouldn't — `cue_seen.json` records each
 verdict. If it does, check whether the `.cue` file's size/mtime is changing.
 
