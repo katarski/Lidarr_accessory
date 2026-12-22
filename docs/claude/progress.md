@@ -2,7 +2,15 @@
 
 Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest first, unchanged. Commit ids are DANIEL's or the scratch clone's as each entry says.
 
-## 2026-12-22 03:26 cue_pipeline STOPPED: the audit makes Lidarr drop an album's file records. Do not start it before the hotfix
+## 2026-12-22 03:41 Deployed: guard-20261222-unlink (3e60d03); the container runs again
+
+- Rule now: anyReleaseOk is never turned on and the monitored release never changed for an album that holds files (counted live from its tracks; Lidarr unreadable = refused), in all callers and in ManualImport. Only `_switch_to_fitting_release` (Dan's deluxe order of 1 Oct) still may: it files the folder again, compares the counts, goes back, and no longer tries a release that cannot give more files.
+- Cause in Lidarr's source (AlbumEditedService, checked 2026-12-22): a release change or anyReleaseOk off -> on empties the track links, and the rescan skips files that still have a track on the old release.
+- Suite 848/848; 14 new or changed tests fail on 26902c6. Cost: a partly filled album is no longer moved to a better fitting release; its gaps are left to the import by title and the harvest.
+- State: Gladiator 32 of 35 (22 before), Da Bomb 0 of 14 (1 before), the Knef box 47447 no longer in Lidarr, its 96 files on disk. Recovery: cue-live256.
+- Undo: do NOT start guard-20261222-bughunt2 or older images (same fault); `docker stop cue_pipeline`.
+
+## 2026-12-22 03:26 cue_pipeline STOPPED: the audit makes Lidarr drop an album's file records. (ended 03:41 by the hotfix above)
 
 - Step 1 of the audit sends anyReleaseOk=True; Lidarr then unlinks every file of that album and rescans. Older versions did it too; 26902c6 reaches more such albums. Touched in this pass: Gladiator 47165 (22 files), Hildegard Knef box 47447 (94, then the album left Lidarr by its refresh), Da Bomb 29664 (1). No music file deleted.
 - Stopped 03:26:18 by the session (`docker stop cue_pipeline`). No rollback to 0e1b273: same request there.
