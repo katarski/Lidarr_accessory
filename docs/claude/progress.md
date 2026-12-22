@@ -2,6 +2,14 @@
 
 Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest first, unchanged. Commit ids are DANIEL's or the scratch clone's as each entry says.
 
+## 2026-12-22 19:31 Deployed 18:54: guard-20261222-bughunt9 (62ccd6c); first pass clean
+
+- New audit step `_lossless_under_another_number`: a song that plays a lossy file gets the lossless one of the same album that carries another number or lies in another disc folder; title with version, length and sound must agree; one album per pass. 172 songs in 21 albums will change (replay and live dry run), 62 stay as they are on purpose.
+- First pass 18:54-19:28: ATB "Movin' Melodies" 6 of 6 songs linked to their FLACs, then the audit's release check (16 files on disk against 15 songs) filed all 15 again by title: 15 of 15 right now, song 15 on the Signum FLAC too. 65 files moved into `.superseded_by_lossless`; 111,848 audio files before and after, no name gone, 0 failed.
+- The comparison first said "46425 fell 15 -> 6": false. Lidarr's list of all albums is a cache and kept a reading from the middle of a rescan; the album itself and its songs say 15 of 15. cmp9.py asks the songs now before it calls an album fallen.
+- Suite 1010/1010. Undo: `git revert -m 1 62ccd6c`, image guard-20261222-bughunt8.
+- Next: wrong files named like the song (42 songs; AcoustID dry run first), then more than one album per pass (`library_audit_relink_albums`).
+
 ## 2026-12-22 17:56 Deployed 17:12: guard-20261222-bughunt8 (10e5e7b); first pass clean
 
 - New: the harvest refuses a song whose fingerprint names another album's recording; the set-aside step also judges folders of one to three songs; songs that play a file put aside are linked to the lossless one, and those put-aside files are hidden from Lidarr.
