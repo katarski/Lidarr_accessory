@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import acoustid_client  # noqa: E402
 from acoustid_client import same_recording  # noqa: E402
+from lidarr import LidarrClient  # noqa: E402
 from orchestrator import Orchestrator  # noqa: E402
 
 _R = random.Random(1)
@@ -38,6 +39,9 @@ class SetAside(unittest.TestCase):
         self.pill = self._folder("Pill (1995)", "abcde")
         self.albums = [
             {"id": 1, "title": "Pill (Cast)", "releaseDate": "2019-01-01",
+             "foreignAlbumId": "mb-1", "albumType": "Album",
+             "secondaryTypes": ["Soundtrack"], "artist": {"metadataProfileId": 7},
+             "releases": [{"status": "Promotion"}, {"status": "Official"}],
              "statistics": {"trackFileCount": 4, "totalTrackCount": 6}},
             {"id": 2, "title": "Pill", "releaseDate": "1995-01-01",
              "statistics": {"trackFileCount": 5, "totalTrackCount": 5}}]
@@ -49,7 +53,22 @@ class SetAside(unittest.TestCase):
             2: [self._track(2, n, self.secs[c]) for n, c in enumerate("abcde", 1)]}
         for t in self.tracks[1][4:]:
             t["trackFileId"] = 0
-        self.rows, self.rescans, self.compared = [], [], []
+        self.rows, self.rescans, self.compared, self.asked = [], [], [], []
+        # the owner's profile "Standard", as Lidarr answers it
+        self.lidarr_says = {
+            "/api/v1/metadataprofile/7": {
+                "primaryAlbumTypes": self._rows(
+                    "albumType", ("Album",), ("Single", "EP")),
+                "secondaryAlbumTypes": self._rows(
+                    "albumType", ("Studio", "Soundtrack"), ("Compilation", "Live")),
+                "releaseStatuses": self._rows(
+                    "releaseStatus", ("Official",), ("Promotion", "Bootleg"))},
+            "/api/v1/importlistexclusion": [{"foreignId": "mb-9"}]}
+
+    @staticmethod
+    def _rows(what, allowed, left_out):
+        return [{what: {"name": n}, "allowed": n in allowed}
+                for n in allowed + left_out]
 
     def _folder(self, name, sounds):
         d = self.root / "Artist" / name
@@ -85,7 +104,10 @@ class SetAside(unittest.TestCase):
             set_album_auto_switch=lambda i, v: None,
             manual_import_candidates=lambda p, **k: [],
             rescan_folder=lambda p: self.rescans.append(p) or rescan,
-            windows_to_lidarr=str, lidarr_to_windows=str)
+            windows_to_lidarr=str, lidarr_to_windows=str,
+            _get=self._get)
+        o.lidarr.refresh_keeps_empty = (
+            lambda a: LidarrClient.refresh_keeps_empty(o.lidarr, a))
         o._audit_load_report = lambda p: (True, set())
         o._build_lidarr_artist_index = lambda: {"artist": {"id": 5}}
         o._lidarr_lookup_artist = lambda name, idx: {"id": 5}
@@ -102,6 +124,10 @@ class SetAside(unittest.TestCase):
             return SOUNDS.get(Path(path).read_text())
         with mock.patch.object(acoustid_client, "raw_fingerprint", sound):
             return o.audit_library_vs_lidarr()
+
+    def _get(self, path):
+        self.asked.append(path)
+        return self.lidarr_says[path]        # KeyError: Lidarr did not answer
 
     def _untouched(self):
         self.assertEqual(len(list(self.cast.glob("*.flac"))), 5)
@@ -166,6 +192,52 @@ class SetAside(unittest.TestCase):
 
         self._files = lambda: real() + [{"id": 205, "albumId": 2,
                                          "path": str(self.cast / "05 - x.flac")}]
+        self._audit()
+        self._untouched()
+
+    def test_an_album_of_a_kept_type_goes(self):
+        # 'Christmas With You' is a plain album; Lidarr keeps an album of which
+        # one secondary type is allowed
+        for types in ([], ["Compilation", "Soundtrack"]):
+            with self.subTest(types):
+                self.setUp()
+                self.albums[0]["secondaryTypes"] = types
+                self._audit()
+                self.assertFalse(self.cast.exists())
+
+    def test_an_album_a_refresh_would_drop_without_files_keeps_its_folder(self):
+        # RefreshAlbumService.ShouldDelete; the Knef box went so. An album
+        # added by hand would stay, but the API never shows that mark
+        for what in ({"secondaryTypes": ["Compilation"]},
+                     {"secondaryTypes": ["Compilation"], "addOptions": None},
+                     {"secondaryTypes": ["Live"]},
+                     {"albumType": "EP", "secondaryTypes": []},
+                     {"albumType": None},
+                     {"releases": [{"status": "Bootleg"}]},
+                     {"releases": []},
+                     {"foreignAlbumId": "mb-9"}):            # on the exclusion list
+            with self.subTest(what):
+                self.setUp()
+                self.albums[0].update(what)
+                self._audit()
+                self._untouched()
+                self.compared.clear()
+                self._audit()                    # and is not looked into again
+                self.assertEqual(self.compared, [])
+
+    def test_what_lidarr_cannot_say_keeps_the_folder_for_now(self):
+        for gone in ("/api/v1/metadataprofile/7", "/api/v1/importlistexclusion"):
+            with self.subTest(gone):
+                self.setUp()
+                answer = self.lidarr_says.pop(gone)
+                self._audit()
+                self.assertIn(gone, self.asked)
+                self._untouched()
+                self.lidarr_says[gone] = answer
+                self._audit()                    # not remembered: tried again
+                self.assertFalse(self.cast.exists())
+        self.setUp()
+        del self.albums[0]["artist"]             # no profile named
         self._audit()
         self._untouched()
 

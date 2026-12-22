@@ -7654,6 +7654,12 @@ class Orchestrator:
         if other is None:
             seen[key] = now + [time.time(), "its own"]
             return ""
+        if not self.lidarr.refresh_keeps_empty(album_rec):
+            logger.info("audit: %s holds the songs of %r only and stays: Lidarr "
+                        "would drop %r without files", album_dir,
+                        other.get("title"), album_rec.get("title"))
+            seen[key] = now + [time.time(), "would be dropped"]
+            return ""
         try:
             to = self._set_aside_folder(album_dir)
         except OSError as exc:
