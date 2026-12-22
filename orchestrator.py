@@ -2824,9 +2824,14 @@ class Orchestrator:
         folder under the 1995 numbers. A match on another release of the same
         album is carried over by recording, else by its whole title, when
         exactly one free track bears it; a match on another album is not this
-        album's song."""
+        album's song. Never onto a track that has its file: Lidarr judged the
+        file against the other release, where the song is missing, and would
+        replace the one filed (`Candi Staton / Life Happens`, 14 of 15 filed,
+        all 14 of the download would have gone onto them)."""
         tracks = [t for t in (cand.get("tracks") or []) if t.get("id")]
         on = {t.get("id") for t in rel_rows}
+        filled = {t.get("id") for t in rel_rows
+                  if t.get("hasFile") or t.get("trackFileId")}
         if tracks and all(t["id"] in on for t in tracks):
             return [t["id"] for t in tracks]
         if (cand.get("album") or {}).get("id") != album_id:
@@ -2840,7 +2845,7 @@ class Orchestrator:
                      if rec and r.get("foreignRecordingId") == rec]
                     or [r["id"] for r in free
                         if key and _match_key(r.get("title") or "") == key])
-            if len(fits) != 1:
+            if len(fits) != 1 or fits[0] in filled:
                 return []
             out.append(fits[0])
         return out

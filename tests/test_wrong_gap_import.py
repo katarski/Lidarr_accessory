@@ -160,6 +160,17 @@ class ForceImportSendsOnlyItsOwnSongs(_Case):
 
 class NothingLandedIsNotAnImport(_Case):
 
+    def test_a_carried_over_match_never_replaces_a_filed_song(self):
+        # Candi Staton / Life Happens: 14 of 15 filed, the download matched
+        # to another release of the album, where every track is empty.
+        other = [dict(t, id=t["id"] + 5000, hasFile=False)
+                 for t in self.lid.cast_tracks]
+        self._cands(CAST, other)
+        for t in self.lid.cast_tracks:
+            t["hasFile"] = True
+        self.assertFalse(self._force())
+        self.assertEqual(self.lid.sent, [])
+
     def test_partial_with_every_file_still_there_is_a_failure(self):
         # Lidarr: "destination already exists" for each, "Manually imported 6".
         self._cands(CAST, self.lid.cast_tracks)
