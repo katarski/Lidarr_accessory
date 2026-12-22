@@ -98,6 +98,77 @@ class Pairing(unittest.TestCase):
         self.assertEqual(got["02 - That's All.flac"], 102)
         self.assertEqual(got["04 - That's All.flac"], 104)
 
+    def test_a_version_never_goes_in_as_another_version(self):
+        # Safri Duo / Episode II: flac and mp3 of each song in the album's
+        # folders, some tracks filled. Brackets are dropped from the key.
+        titles = ["Everything", "Everything (Epilogue)", "Sweet Freedom (radio version)",
+                  "Sweet Freedom (extended club version)", "Baya Baya",
+                  "Baya Baya (ATFC's Dawn vocal)", "Everything (DJ Asle Deep Dub edit)"]
+        names = ["Everything (Epilogue).flac", "Everything (Epilogue).mp3",
+                 "Sweet Freedom.flac", "Baya Baya.flac", "Everything.flac",
+                 "Baya Baya (ATFCs Dawn vocal).mp3"]
+        files = [Path("/d/%s" % n) for n in names]
+        o = _orch(_tracks(titles, filled={1, 3, 5}), files,
+                  tags={n: n.rsplit(".", 1)[0] for n in names})
+        self.assertEqual(_run(o, files), {"Everything (Epilogue).flac": 102,
+                                          "Baya Baya (ATFCs Dawn vocal).mp3": 106})
+        # The number still tells versions apart where the title does not.
+        o = _orch(_tracks(titles, filled={1, 3, 5}), files[4:5],
+                  tags={"Everything.flac": "Everything"},
+                  numbers={"Everything.flac": (1, 7)})
+        self.assertEqual(_run(o, files[4:5]), {"Everything.flac": 107})
+
+    def test_a_version_spelt_out_stands_above_the_number(self):
+        # The Beatles (2018): the Esher demos are filed, a second copy of one
+        # is numbered 1 like the 2018 mix.
+        files = [Path("/d/01 - Back in the U.S.S.R. (Esher demo).flac"),
+                 Path("/d/02 - Dear Prudence.flac")]
+        tracks = _tracks(["Back in the U.S.S.R. (2018 mix)", "Dear Prudence (2018 mix)",
+                          "Back in the U.S.S.R. (Esher demo)",
+                          "Dear Prudence (Esher demo)"], filled={3, 4})
+        o = _orch(tracks, files,
+                  tags={f.name: f.stem.split(" - ", 1)[1] for f in files},
+                  numbers={f.name: (1, i) for i, f in enumerate(files, 1)})
+        self.assertEqual(_run(o, files), {files[1].name: 102})
+
+    def _lengths(self, titles, secs, files, filled=()):
+        tracks = _tracks(titles, filled=filled)
+        for t, s in zip(tracks, secs):
+            t["duration"] = s * 1000
+        o = _orch(tracks, [Path("/d/" + n) for n in files])
+        o._audio_duration_seconds = lambda p: files[p.name]
+        o.lidarr.applied = None
+        o._import_library_folder_by_tracknumber(
+            {"id": 1, "title": "Album"}, 5, [Path("/d/" + n) for n in files],
+            length_tolerance=5.0)
+        return {Path(i["path"]).name: i["trackIds"][0]
+                for i in (o.lidarr.applied or [])}
+
+    def test_a_file_of_another_length_is_not_the_song(self):
+        # Episode II: 'Everything' lies there once more, tagged '(Epilogue)'.
+        titles = ["Everything", "Everything (Epilogue)", "Crazy Benny", "Adagio"]
+        self.assertEqual(self._lengths(titles, [361, 157, 200, 0], {
+            "02 - Everything (Epilogue).flac": 361.8,
+            "02 - Everything (Epilogue).mp3": 158.0,
+            "03 - Crazy Benny.mp3": 201.0,
+            "04 - Adagio.mp3": 300.0}, filled={1}),       # length not known
+            {"02 - Everything (Epilogue).mp3": 102, "03 - Crazy Benny.mp3": 103,
+             "04 - Adagio.mp3": 104})
+
+    def test_a_folder_named_one_song_off_is_not_filed(self):
+        # Da Bomb (2011): every file bears the title of the song before it.
+        titles = ["Speak", "Book of Rules", "Romance", "Rockers", "What I See", "Reggae"]
+        secs = [240, 207, 215, 223, 253, 230]
+        files = {"%02d - %s.mp3" % (i, t): float(s) for i, (t, s) in enumerate(
+            zip(titles, [240, 215, 223, 253, 230, 212]), 1)}
+        self.assertEqual(self._lengths(titles, secs, files), {})
+
+    def test_a_plain_title_is_the_first_version(self):
+        files = [Path("/d/Song.flac")]
+        o = _orch(_tracks(["Song (album version)", "Song (live)"]), files,
+                  tags={"Song.flac": "Song"})
+        self.assertEqual(_run(o, files), {"Song.flac": 101})
+
     def test_a_wrong_tag_loses_to_a_right_filename(self):
         titles = ["I Know You Can Feel It", "A Question of Trust"]
         files = [Path("/d/NIN - TRON - 01 - I Know You Can Feel It.flac"),
