@@ -41,7 +41,8 @@ import titlematch
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import (Any, Callable, Dict, List, Optional, Sequence,
+                    Tuple)
 
 from cue_parser import (Cue, LLMUnavailableError, file_reference,  # noqa: E501
                         parse_cue, read_cue_text)
@@ -7487,6 +7488,153 @@ class Orchestrator:
         return [p for p in self._audio_files_recursive(album_dir, cap=2000)
                 if self.QUARANTINE_DIR not in p.parts]
 
+    # Where a library folder goes whose files are all another album's songs.
+    # A dot folder: Lidarr's scans, Plex and the audit skip it. In the library
+    # root, so that the move is one rename on one mount.
+    SET_ASIDE_DIR = ".set_aside"
+
+    def _album_these_files_are(
+        self, album_rec: Dict[str, Any], albums: Sequence[Dict[str, Any]],
+        held: Sequence[Dict[str, Any]], audios: List[Path],
+    ) -> Optional[Dict[str, Any]]:
+        """The complete album of this artist whose recordings ALL of `audios`
+        (a library folder's files) are, when they are not `album_rec`'s own
+        songs; else None.
+
+        The cast recording of `Jagged Little Pill` stood at 18 of 23 with 31
+        files, every one of them a song of the 1995 album -- renamed to
+        'Overture', 'Smiling' ... by a forced import -- and so it was never
+        searched for as a whole. Asked in this order, cheapest first:
+        - Lidarr has this album's files among these, all of them, and no
+          other album's;
+        - most of its files are more than 5 s off the songs they stand for
+          (a compilation shares recordings rightly, and those fit);
+        - a COMPLETE album has a song as long as each of the files, and each
+          SOUNDS like one of its files: nothing leaves that is not kept there;
+        - the two songs are not one recording to MusicBrainz either."""
+        aid = int(album_rec["id"])
+        whole = [a for a in albums if int(a["id"]) != aid
+                 and 0 < int((a.get("statistics") or {}).get("totalTrackCount")
+                             or 0) <= _album_track_file_count(a)]
+        if not whole or not album_rec.get("monitored", True):
+            return None
+        here = {self.lidarr.windows_to_lidarr(p): p for p in audios}
+        mine = {int(f["id"]): str(f.get("path")) for f in held
+                if f.get("id") and int(f.get("albumId") or 0) == aid}
+        if not mine or not set(mine.values()) <= set(here) or any(
+                str(f.get("path")) in here and int(f.get("id") or 0) not in mine
+                for f in held):
+            return None
+        secs = {p: self._audio_duration_seconds(p) for p in audios}
+        if not all(secs.values()):
+            return None                      # unreadable: not judged
+
+        def lasts(t: Dict[str, Any]) -> float:
+            return float(t.get("duration") or 0) / 1000.0
+
+        song_of: Dict[Path, Dict[str, Any]] = {}
+        for t in self.lidarr.list_tracks_for_album(aid) or []:
+            if int(t.get("trackFileId") or 0) in mine:
+                song_of[here[mine[int(t["trackFileId"])]]] = t
+        known = [abs(lasts(t) - secs[p]) for p, t in song_of.items() if lasts(t)]
+        if len(known) < 4 or 2 * sum(d > 5.0 for d in known) <= len(known):
+            return None
+
+        from acoustid_client import raw_fingerprint, same_recording
+        fpcalc = getattr(getattr(self, "acoustid", None), "fpcalc", None) or "fpcalc"
+        prints: Dict[Path, Optional[List[int]]] = {}
+
+        def sound(p: Path) -> Optional[List[int]]:
+            if p not in prints:
+                prints[p] = raw_fingerprint(str(p), fpcalc)
+            return prints[p]
+
+        for other in whole:
+            path_of = {int(f["id"]): Path(self.lidarr.lidarr_to_windows(
+                           str(f.get("path")))) for f in held if f.get("id")
+                       and int(f.get("albumId") or 0) == int(other["id"])}
+            songs = [t for t in
+                     self.lidarr.list_tracks_for_album(int(other["id"])) or []
+                     if int(t.get("trackFileId") or 0) in path_of]
+            near = {p: sorted((t for t in songs if abs(lasts(t) - s) <= 5.0),
+                              key=lambda t: abs(lasts(t) - s))
+                    for p, s in secs.items()}
+            if not all(near.values()):
+                continue
+            for p in audios:
+                twin = next((t for t in near[p] if same_recording(
+                    sound(p), sound(path_of[int(t["trackFileId"])]))), None)
+                rec = (twin or {}).get("foreignRecordingId")
+                if twin is None or (rec and rec == song_of.get(p, {}).get(
+                        "foreignRecordingId")):
+                    break
+            else:
+                return other
+        return None
+
+    def _set_aside_wrong_songs(
+        self, album_rec: Dict[str, Any],
+        index: Optional[Dict[str, List[Dict[str, Any]]]],
+        held: Callable[[], Optional[List[Dict[str, Any]]]],
+        album_dir: Path, audios: List[Path], seen: Dict[str, Any],
+    ) -> str:
+        """The audit's step for an incomplete album whose folder may hold
+        another album's songs only (_album_these_files_are): what was done, ""
+        for nothing. Looked into once per state of the folder (`seen`), not
+        every pass: it reads every file's length."""
+        key = "songs:" + str(album_dir)
+        now = [self._names_signature(album_dir, audios),
+               _album_track_file_count(album_rec)]
+        prev = seen.get(key)
+        if (isinstance(prev, list) and prev[:2] == now
+                and time.time() - float(prev[2]) < self._AUDIT_SEEN_TTL):
+            return ""
+        gen = self._lidarr_generation()
+        albums = {int(a["id"]): a for found in (index or {}).values()
+                  for a in found}
+        other = self._album_these_files_are(
+            album_rec, list(albums.values()), held() or [], audios)
+        if self._lidarr_generation() != gen:
+            return ""                        # it could not say: asked again
+        if other is None:
+            seen[key] = now + [time.time(), "its own"]
+            return ""
+        try:
+            to = self._set_aside_folder(album_dir)
+        except OSError as exc:
+            logger.warning("audit: cannot set %s aside: %s", album_dir, exc)
+            seen[key] = now + [time.time(), str(exc)]
+            return "not set aside: %s" % exc
+        if to is None:
+            return "deferred (Lidarr could not be asked to rescan)"
+        logger.warning(
+            "audit: %r held no song of its own -- all %d file(s) are "
+            "recordings of %r, which is complete. Folder set aside, nothing "
+            "deleted: %s", album_rec.get("title"), len(audios),
+            other.get("title"), to)
+        return "set aside: all %d file(s) are songs of %r, now in %s" % (
+            len(audios), other.get("title"), to)
+
+    def _set_aside_folder(self, album_dir: Path) -> Optional[Path]:
+        """Move a library folder as it is into SET_ASIDE_DIR and have Lidarr
+        look: it drops the files that are gone, and the album is searched for
+        as empty. The WHOLE folder, or Lidarr calls it empty and keeps the
+        records. Returns where it lies now; None when Lidarr could not be told
+        (the folder is back then). Undo: move it back and rescan."""
+        root = Path(self.cfg.library_root_windows)
+        to = first = root / self.SET_ASIDE_DIR / album_dir.relative_to(root)
+        n = 1
+        while to.exists():
+            to = first.with_name(f"{first.name} ({n})")
+            n += 1
+        told = self.lidarr.windows_to_lidarr(album_dir)
+        to.parent.mkdir(parents=True, exist_ok=True)
+        os.rename(album_dir, to)             # never a copy
+        if self.lidarr.rescan_folder(told) is None:
+            os.rename(to, album_dir)
+            return None
+        return to
+
     _SETTLE_POLL = 3.0
 
     def _settled_tracks(self, album_id: int, n: int,
@@ -11411,6 +11559,7 @@ class Orchestrator:
                 artist_name_guess = artist_dir.name
 
                 reason: Optional[str] = None
+                aside = ""              # what _set_aside_wrong_songs did
                 if artist_rec is None:
                     reason = "artist not in Lidarr"
                 else:
@@ -11461,7 +11610,20 @@ class Orchestrator:
                             every = self._album_audio_everywhere(album_dir)
                             if len(every) > len(audios):
                                 audios = every
-                        if (files_in_lidarr > 0 and wanted
+                            if in_act_mode:
+                                aid = int(artist_rec["id"])
+                                try:
+                                    aside = self._set_aside_wrong_songs(
+                                        album_rec, _album_index(aid),
+                                        lambda: _files_of_artist(aid),
+                                        album_dir, every, audit_seen)
+                                except Exception as exc:  # noqa: BLE001
+                                    logger.warning(
+                                        "audit: whose songs %s holds could not "
+                                        "be told: %s", album_dir, exc)
+                        if aside:
+                            reason = "album holds another album's songs only"
+                        elif (files_in_lidarr > 0 and wanted
                                 and files_in_lidarr < wanted
                                 and len(audios) > files_in_lidarr):
                             reason = (
@@ -11521,7 +11683,7 @@ class Orchestrator:
                     prev[0] = disk_sig          # saved by count and time
                 # Only a repair costs Lidarr anything: an artist it does not
                 # have is reported, not repaired, and needs no memory.
-                unchanged = (artist_rec is not None
+                unchanged = (artist_rec is not None and not aside
                              and isinstance(prev, list) and len(prev) >= 4
                              and prev[0] == disk_sig and prev[1] == lidarr_n
                              and time.time() - float(prev[2]) < self._AUDIT_SEEN_TTL
@@ -11540,6 +11702,9 @@ class Orchestrator:
                 if (in_act_mode and album_key not in already_acted
                         and not unchanged):
                     try:
+                        if aside:
+                            action_taken = aside
+                            raise _AuditSkip()
                         if artist_rec is not None:
                             aid = int(artist_rec["id"])
                             if (album_rec is not None and reason.startswith(
