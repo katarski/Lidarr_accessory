@@ -449,7 +449,9 @@ layer says `http://daniel:11434`.
 - **Prefer-lossless works per folder** (`_prefer_lossless_in_album`): a song
   is (folder, name key), the lossy twin is quarantined in its OWN folder's
   `_superseded_by_lossless/`, and every folder it changed is rescanned
-  (orch2 F11). Nothing is deleted.
+  (orch2 F11). Nothing is deleted. Under another number or in another folder
+  it is `_lossless_under_another_number`: never by number, title and length
+  alone (four re-recordings of Chuck Berry's fit so), always by sound too.
 - **"Could not ask" is never stored as an answer** in the compilation hunt
   or the external audit (orch3 COMP-NEG-1): `compilations_for_tracks`
   returns (results, complete); a partial walk serves one pass and gets no
