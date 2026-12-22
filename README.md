@@ -245,7 +245,12 @@ These are load-bearing. Most exist because something went wrong once.
   deletes the "existing" copy. With the recycle bin off that is permanent, and
   it destroyed an album. The capability is gone from the client entirely.
 - **Prefer-lossless quarantines, it doesn't delete.** The redundant lossy twin
-  is moved to `<album>/_superseded_by_lossless/` and Lidarr is asked to rescan.
+  is moved to `<album>/.superseded_by_lossless/`, but only once no song in
+  Lidarr plays it: the lossless file is linked to the song first. The folder's
+  name starts with a dot because Lidarr's scans and Plex skip such folders. The
+  old one, `_superseded_by_lossless`, was scanned, and 393 songs ended up on a
+  file put aside in it; the audit empties the old folders, a few per pass. A
+  file without a copy of its title and length in the album stays there.
 - **The quarantine cannot nest inside itself.** Quarantined paths are excluded
   both when the audit collects an album's files and inside the mover, so no
   caller can reintroduce it. It once reached 71 levels deep, with ~1.9k
@@ -433,7 +438,8 @@ pass runs every `library_audit_interval_seconds`.
 named otherwise, and one unfiled file of the album's folder has the song's title
 and length, the audit links that one (`library_audit_relink_albums` albums per
 pass, 0 = off). No file is moved or deleted; Lidarr rewrites the linked file's
-tags, as it does for every file it links.
+tags, as it does for every file it links. Songs that play a file in an old
+`_superseded_by_lossless` folder get their lossless one the same way.
 
 **A cue splits over and over.** It shouldn't — `cue_seen.json` records each
 verdict. If it does, check whether the `.cue` file's size/mtime is changing.

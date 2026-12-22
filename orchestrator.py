@@ -5924,11 +5924,25 @@ class Orchestrator:
     # "existing" copy -- and with the recycle bin off that was permanent. It
     # destroyed every audio file in Frida / Shine (1984). The lossy twin is
     # now MOVED to a quarantine folder and Lidarr is asked to rescan; it drops
-    # the record for the file that is gone and picks up the lossless one
-    # sitting right there. The quarantined file stays on disk for the user.
+    # the record for the file that is gone. The quarantined file stays on disk
+    # for the user.
+    #
+    # THE SONG GETS ITS LOSSLESS FILE FIRST (_songs_to_lossless). Lidarr's scan
+    # does not pick that one up by itself: it leaves out every file it knows
+    # already, linked or not. And the folder is a DOT folder, the kind its scan
+    # skips. The old name was scanned: the moved file, at a path Lidarr did not
+    # know, was the only new one there and got the song again -- 393 songs in
+    # 40 albums played a file put aside, and for 18 of the albums Lidarr
+    # switched to another release to do so (22 Dec 2026).
     _LOSSLESS_EXTS = frozenset({".flac", ".wav", ".ape", ".wv", ".aiff",
                                 ".aif", ".alac", ".dsf", ".dff"})
-    QUARANTINE_DIR = "_superseded_by_lossless"
+    QUARANTINE_DIR = ".superseded_by_lossless"
+    OLD_QUARANTINE_DIR = "_superseded_by_lossless"      # until 22 Dec 2026
+
+    @classmethod
+    def _is_put_aside(cls, p: Path) -> bool:
+        return (cls.QUARANTINE_DIR in p.parts
+                or cls.OLD_QUARANTINE_DIR in p.parts)
 
     @staticmethod
     def _same_song_key(p: Path) -> str:
@@ -5983,8 +5997,7 @@ class Orchestrator:
         # Never reason about files that are already quarantined: a file from
         # inside QUARANTINE_DIR would make `folder` below the quarantine
         # itself, and the move would nest one level deeper every pass.
-        audios = [p for p in (audios or [])
-                  if self.QUARANTINE_DIR not in p.parts]
+        audios = [p for p in (audios or []) if not self._is_put_aside(p)]
         album_id = int((album_rec or {}).get("id") or 0)
         if not album_id or not audios:
             return 0
@@ -6000,41 +6013,39 @@ class Orchestrator:
             k = self._same_song_key(p)
             if k:
                 groups.setdefault((p.parent, k), []).append(p)
-        moved = 0
-        changed: Dict[Path, int] = {}
-        for (folder, _k), members in groups.items():
+        pairs: List[Tuple[Path, List[Path]]] = []
+        for members in groups.values():
             lossless = [p for p in members
                         if p.suffix.lower() in self._LOSSLESS_EXTS]
             lossy = [p for p in members
                      if p.suffix.lower() not in self._LOSSLESS_EXTS]
             if not (lossless and lossy):
                 continue          # only one format present -- keep it, whatever it is
-            keep = max(lossless, key=lambda p: p.stat().st_size
-                       if p.exists() else 0)
-            quarantine = folder / self.QUARANTINE_DIR
-            for p in lossy:
-                if self._lossless_is_another_version(album_id, p, lossless):
-                    continue
-                try:
-                    quarantine.mkdir(parents=True, exist_ok=True)
-                    target = quarantine / p.name
-                    n = 1
-                    while target.exists():
-                        target = quarantine / f"{p.stem} ({n}){p.suffix}"
-                        n += 1
-                    shutil.move(str(p), str(target))
-                    moved += 1
-                    changed[folder] = changed.get(folder, 0) + 1
-                    logger.info(
-                        "prefer-lossless: %s moved to %s/ (the lossless %s is "
-                        "in this album)", p.name, self.QUARANTINE_DIR, keep.name)
-                except OSError as exc:
-                    logger.warning("prefer-lossless: cannot move %s: %s",
-                                   p.name, exc)
+            lossless.sort(key=self._size_of, reverse=True)
+            pairs += [(p, lossless) for p in lossy if not
+                      self._lossless_is_another_version(album_id, p, lossless)]
+        if not pairs:
+            return 0
+        no_songs, _, _ = self._songs_to_lossless(artist_id, pairs)
+        moved = 0
+        changed: Dict[Path, int] = {}
+        for p, lossless in pairs:
+            if p not in no_songs:
+                continue          # it is a song's file, or Lidarr cannot say
+            try:
+                self._put_file_aside(p, p.parent / self.QUARANTINE_DIR)
+            except OSError as exc:
+                logger.warning("prefer-lossless: cannot move %s: %s",
+                               p.name, exc)
+                continue
+            moved += 1
+            changed[p.parent] = changed.get(p.parent, 0) + 1
+            logger.info(
+                "prefer-lossless: %s moved to %s/ (the lossless %s is "
+                "in this album)", p.name, self.QUARANTINE_DIR, lossless[0].name)
         for folder, n in changed.items():
             # Lidarr re-reads the folder: the record for the file that is no
-            # longer there is dropped, and the lossless sitting beside it is
-            # picked up. No import command, no replace, nothing deleted.
+            # longer there is dropped. No replace, nothing deleted.
             try:
                 self.lidarr.rescan_folder(
                     self.lidarr.windows_to_lidarr(folder))
@@ -6046,6 +6057,252 @@ class Orchestrator:
                 "and asked Lidarr to rescan", folder.name, n,
                 self.QUARANTINE_DIR)
         return moved
+
+    @staticmethod
+    def _size_of(p: Path) -> int:
+        try:
+            return p.stat().st_size
+        except OSError:
+            return 0
+
+    @staticmethod
+    def _put_file_aside(p: Path, folder: Path) -> Path:
+        """Move a file into `folder`, under a free name."""
+        folder.mkdir(parents=True, exist_ok=True)
+        target, n = folder / p.name, 1
+        while target.exists():
+            target = folder / f"{p.stem} ({n}){p.suffix}"
+            n += 1
+        shutil.move(str(p), str(target))
+        return target
+
+    def _songs_to_lossless(
+        self, artist_id: int, pairs: Sequence[Tuple[Path, Sequence[Path]]],
+    ) -> Tuple[Set[Path], List[Dict[str, Any]], bool]:
+        """Give every song Lidarr has on one of the lossy files a better one.
+        `pairs`: [(lossy file, the others that carry its title, best first)],
+        all in this artist's folder.
+
+        Returns (the lossy files that are no song's file now, Lidarr's records
+        of those that stay one because no other file fits, whether to ask
+        again: Lidarr could not say, or a song must wait for its file). ONLY A
+        FILE OF THE FIRST KIND MAY GO WHERE LIDARR DOES NOT LOOK: any other
+        takes its song along.
+
+        A file fits when it is as long as the song, or as long as the lossy
+        one (the same recording; MusicBrainz's length is another's), and when
+        no song has it. One linked on a release of the album that is not
+        monitored counts as free: Lidarr shows it nowhere, and 224 of the 393
+        songs had theirs there. How a link is made: _relink_wrong_songs."""
+        li, at = self.lidarr, self.lidarr.windows_to_lidarr
+        gen = self._lidarr_generation()
+        rows, free = li.list_trackfiles_for_artist(artist_id), li.unmapped_files()
+        if rows is None or free is None or self._lidarr_generation() != gen:
+            return set(), [], True
+        lossy = {at(p): (p, better) for p, better in pairs}
+        albums: Dict[int, List[Dict[str, Any]]] = {}
+        for f in rows:
+            if str(f.get("path")) in lossy:
+                albums.setdefault(int(f.get("albumId") or 0), []).append(f)
+        unfit: List[Dict[str, Any]] = []
+        sent = waiting = False
+        for album_id, files in albums.items():
+            album = li.get_album(album_id) or {}
+            tracks = li.list_tracks_for_album(album_id)
+            hidden = li.files_on_other_releases(album)
+            if hidden is None or self._lidarr_generation() != gen:
+                return set(), [], True
+            quality = {**hidden, **free}
+            home = str((album.get("artist") or {}).get("path") or "").rstrip("/")
+            songs: List[Tuple[Dict[str, Any], Path]] = []
+            for f in files:
+                p, better = lossy[str(f["path"])]
+                on = [t for t in tracks if t.get("trackFileId") == f.get("id")]
+                right = self._as_long_as(
+                    [float(on[0].get("duration") or 0) / 1000.0,
+                     self._audio_duration_seconds(p)],
+                    [x for x in better if home and at(x).startswith(home + "/")
+                     and ((quality.get(at(x)) or {}).get("quality") or {}).get("id")
+                     and x not in [r for _, r in songs]]) if len(on) == 1 else None
+                if right is None:
+                    unfit.append(f)
+                else:
+                    songs.append((on[0], right))
+            if songs and self._link_songs(artist_id, album, tracks, songs, quality):
+                sent = True
+            elif songs:
+                waiting = True
+        if sent:
+            free = li.unmapped_files()
+            if free is None or self._lidarr_generation() != gen:
+                return set(), [], True
+        return {p for lp, (p, _) in lossy.items() if lp in free}, unfit, waiting
+
+    def _as_long_as(self, aims: Sequence[Optional[float]],
+                    files: Sequence[Path]) -> Optional[Path]:
+        """The first file as long as the first of `aims` that any is."""
+        secs = [(p, self._audio_duration_seconds(p)) for p in files]
+        return next((p for aim in aims if aim for p, s in secs
+                     if s and abs(s - aim) <= self._WRONG_LENGTH), None)
+
+    def _link_songs(
+        self, artist_id: int, album: Dict[str, Any],
+        tracks: Sequence[Dict[str, Any]],
+        songs: Sequence[Tuple[Dict[str, Any], Path]], quality: Dict[str, Any],
+    ) -> bool:
+        """Link each track of the album's monitored release to a file that lies
+        in the artist's own folder (_relink_wrong_songs: what Lidarr does with
+        it, and why only such a file). False when nothing was sent. Raises when
+        the album has fewer songs with a file than before, or a file is gone:
+        the caller moves nothing then."""
+        album_id, at = int(album["id"]), self.lidarr.windows_to_lidarr
+        rids = [r.get("id") for r in album.get("releases") or []
+                if r.get("monitored")]
+        if len(rids) != 1 or self.lidarr.import_open(album_id, artist_id):
+            logger.info("prefer-lossless: %r (%s) waits -- %s",
+                        album.get("title"), album_id,
+                        "a download of it is open" if len(rids) == 1 else
+                        "%d releases of it are monitored" % len(rids))
+            return False
+        cmd = self.lidarr.manual_import_apply_files([{
+            "path": at(right), "artistId": int(artist_id),
+            "albumId": album_id, "albumReleaseId": rids[0],
+            "trackIds": [int(t["id"])], "quality": quality[at(right)],
+            "disableReleaseSwitching": False, "additionalFile": False,
+            "replaceExistingFiles": False} for t, right in songs])
+        if not cmd:
+            return False
+        self.lidarr.wait_for_command(int(cmd), timeout_seconds=600)
+        gen = self._lidarr_generation()
+        after = self.lidarr.list_tracks_for_album(album_id)
+        ids = {int(t["id"]): t.get("trackFileId") for t in after}
+        path_of = {f.get("id"): str(f.get("path")) for f in
+                   self.lidarr.list_trackfiles_for_album(album_id)}
+        if self._lidarr_generation() != gen:
+            return True                 # how it went is asked by the caller
+        had = sum(bool(t.get("trackFileId")) for t in tracks)
+        have = sum(map(bool, ids.values()))
+        gone = [p.name for _, p in songs if not p.exists()]
+        what = ("prefer-lossless: %r (%s) -- %d of %d song(s) linked to "
+                "another file (%d filed, %d before)" % (
+                    album.get("title"), album_id,
+                    sum(path_of.get(ids.get(int(t["id"]))) == at(right)
+                        for t, right in songs), len(songs), have, had))
+        if have < had or gone:
+            logger.error("%s; no longer on disk: %s", what, gone or "none")
+            raise RuntimeError(what)
+        logger.info("%s", what)
+        return True
+
+    # Folders without a song that one audit pass may empty; one that holds
+    # songs is counted as an album of library_audit_relink_albums.
+    _OLD_QUARANTINES_PER_PASS = 10
+
+    def _empty_old_quarantine(
+        self, artist_id: int, album_dir: Path,
+        held: Callable[[], Optional[List[Dict[str, Any]]]],
+        seen: Dict[str, Any], songs_left: List[int], folders_left: List[int],
+    ) -> str:
+        """The audit's step for an album folder with an OLD_QUARANTINE_DIR,
+        which Lidarr and Plex read as part of the album. What was done, ""
+        for nothing.
+
+        - A song that plays a file in it gets the one of its title in sight,
+          a lossless one first (_songs_to_lossless), wherever in the album
+          folder that lies.
+        - None fits (of 'Copacabana', 347 s, the FLAC is a cut of 248 s): the
+          file was put aside wrongly. Lidarr's own rename takes it back beside
+          the others and the record goes with it.
+        - A file no song plays, with another of its title and length in the
+          album, goes on to QUARANTINE_DIR.
+        - Anything else stays: hidden, it would be gone from Plex; taken out,
+          Lidarr would judge it as a new file and may switch the release.
+
+        Nothing is deleted but the folder, once it is empty. Looked into once
+        per state of its files and week."""
+        if not bool(getattr(self.cfg, "prefer_lossless_over_lossy", True)):
+            return ""
+        try:
+            discs = sorted(c for c in album_dir.iterdir()
+                           if c.is_dir() and not self._is_put_aside(c))
+            olds = [d / self.OLD_QUARANTINE_DIR for d in [album_dir] + discs
+                    if (d / self.OLD_QUARANTINE_DIR).is_dir()]
+        except OSError:
+            return ""
+        if not olds:
+            return ""
+        aside = {p: d.parent for d in olds
+                 for p in self._audio_files_recursive(d, cap=2000)}
+        key = "aside:" + str(album_dir)
+        now = self._names_signature(album_dir, list(aside))
+        prev = seen.get(key)
+        if (isinstance(prev, list) and len(prev) >= 4 and prev[0] == now
+                and time.time() - float(prev[2]) < self._AUDIT_SEEN_TTL):
+            return ""
+        rows = held()
+        if rows is None:
+            return ""
+        paths = {self.lidarr.windows_to_lidarr(p) for p in aside}
+        n_songs = sum(str(f.get("path")) in paths for f in rows)
+        budget = songs_left if n_songs else folders_left
+        if budget[0] <= 0:
+            return ""
+        others = self._album_audio_everywhere(album_dir)
+        titles = {p: self._titles_in_name(p) for p in others + list(aside)}
+        like: Dict[Path, List[Path]] = {}
+        for p, disc in aside.items():
+            like[p] = sorted(
+                (x for x in others if titles[x] & titles[p]),
+                key=lambda x: (x.suffix.lower() not in self._LOSSLESS_EXTS,
+                               x.parent != disc, -self._size_of(x)))
+        no_songs, unfit, waiting = self._songs_to_lossless(
+            artist_id, list(like.items()))
+        if waiting:
+            return ""
+        budget[0] -= 1
+        if unfit:
+            cmd = self.lidarr.rename_files(artist_id, [int(f["id"]) for f in unfit])
+            if cmd:
+                self.lidarr.wait_for_command(int(cmd), timeout_seconds=300)
+        hidden = 0
+        for p, disc in aside.items():
+            if p not in no_songs or not (
+                    self._as_long_as([self._audio_duration_seconds(p)], like[p])):
+                continue
+            try:
+                self._put_file_aside(p, disc / self.QUARANTINE_DIR)
+                hidden += 1
+            except OSError as exc:
+                logger.warning("prefer-lossless: cannot move %s: %s", p.name, exc)
+        for d in olds:
+            try:
+                if d.is_dir() and not self._audio_files_recursive(d, cap=1):
+                    for p in list(d.iterdir()):         # Lidarr's .xml, a cover
+                        if p.is_dir() and not any(p.iterdir()):
+                            p.rmdir()
+                        else:
+                            self._put_file_aside(p, d.parent / self.QUARANTINE_DIR)
+                    d.rmdir()
+            except OSError as exc:
+                logger.warning("prefer-lossless: %s stays: %s", d, exc)
+        left = [p for p in aside if p.exists()]
+        if left:
+            seen[key] = [self._names_signature(album_dir, left), 0, time.time(),
+                         "%d file(s) stay" % len(left)]
+        return ("%d song(s) played a file put aside; %d of %d file(s) hidden "
+                "from Lidarr, %d back in the album, %d stay" % (
+                    n_songs, hidden, len(aside),
+                    len(aside) - hidden - len(left), len(left)))
+
+    def _titles_in_name(self, p: Path) -> Set[str]:
+        """The song titles a library file's name may carry, versions kept, and
+        its _same_song_key; a ' (1)' that made the name free is left out."""
+        from song_harvest import norm_title
+        bare = p.with_name(re.sub(r" \(\d+\)$", "", p.stem) + p.suffix)
+        got = {norm_title(re.sub(r"[()\[\]{}]", " ", n))
+               for q in (p, bare) for n in self._title_candidates_from_name(q)}
+        return {k for k in got if k and not self._GENERIC_TITLE_RE.match(k)} | {
+            self._same_song_key(bare)} - {""}
 
     def _rename_album_to_convention(
         self, artist_id: int, album_id: int, after_cmd: Optional[int] = None,
@@ -7577,7 +7834,7 @@ class Orchestrator:
         """Every audio file of an album folder, its disc folders included,
         minus what prefer-lossless set aside."""
         return [p for p in self._audio_files_recursive(album_dir, cap=2000)
-                if self.QUARANTINE_DIR not in p.parts]
+                if not self._is_put_aside(p)]
 
     # Where a library folder goes whose files are all another album's songs.
     # A dot folder: Lidarr's scans, Plex and the audit skip it. In the library
@@ -11703,6 +11960,7 @@ class Orchestrator:
         relink_budget = [int(getattr(
             self.cfg, "library_audit_relink_albums", 0) or 0)]
         record_budget = [self._RECORDS_PER_PASS]
+        folder_budget = [self._OLD_QUARANTINES_PER_PASS]
 
         logger.info(
             "Library audit starting: root=%s mode=%s report=%s acted_so_far=%d",
@@ -11901,8 +12159,7 @@ class Orchestrator:
                 # Jellyfin walked the result and a validation worker span a
                 # core for 13h with every scheduled task Idle (17 Sep 2026).
                 # It also kept the disk/Lidarr file counts below honest.
-                audios = [p for p in audios
-                          if self.QUARANTINE_DIR not in p.parts]
+                audios = [p for p in audios if not self._is_put_aside(p)]
                 if not audios:
                     continue
                 scanned_albums += 1
@@ -11916,6 +12173,21 @@ class Orchestrator:
                 if artist_rec is None:
                     reason = "artist not in Lidarr"
                 else:
+                    if in_act_mode:
+                        aid = int(artist_rec["id"])
+                        try:
+                            done = self._empty_old_quarantine(
+                                aid, album_dir, lambda: _files_of_artist(aid),
+                                audit_seen, relink_budget, folder_budget)
+                        except Exception as exc:  # noqa: BLE001
+                            logger.warning("audit: %s in %s: %s -- no more of "
+                                           "it this pass", self.OLD_QUARANTINE_DIR,
+                                           album_dir, exc)
+                            relink_budget[0] = folder_budget[0] = 0
+                            done = "not finished"
+                        if done:
+                            logger.info("audit: %s -- %s", album_dir, done)
+                            artist_files.pop(aid, None)
                     album_rec = _album_lookup(
                         album_dir, int(artist_rec["id"])
                     )
@@ -12009,7 +12281,7 @@ class Orchestrator:
                             # a bigger edition's files, untracked.
                             try:
                                 subdirs = any(
-                                    c.is_dir() and c.name != self.QUARANTINE_DIR
+                                    c.is_dir() and not self._is_put_aside(c)
                                     for c in album_dir.iterdir())
                             except OSError:
                                 subdirs = False
@@ -20182,7 +20454,7 @@ class Orchestrator:
         ("lidarr.library_audit_skip_unchanged", "lidarr", "library_audit_skip_unchanged", "Library audit: skip unchanged", "bool", True,
          "Skip album folders whose contents have not changed since the last audit."),
         ("lidarr.library_audit_relink_albums", "lidarr", "library_audit_relink_albums", "Library audit: albums re-linked per pass", "int", 1,
-         "Albums per audit in which a song that plays another song's file is linked to its own file lying unfiled beside it. No file is moved or deleted. 0 = off."),
+         "Albums per audit in which a song that plays another song's file, or a lossy one put aside, is linked to its own file lying in the album folder. Nothing is deleted. 0 = off."),
     ]
 
     # Recommended values for the per-section 'Recommended' button. The
