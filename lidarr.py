@@ -419,6 +419,29 @@ class LidarrClient:
                    if t.get("hasFile"))
         return held if getattr(self, "failure_generation", 0) == gen else -1
 
+    def refresh_keeps_empty(self, album: Dict[str, Any]) -> bool:
+        """Whether Lidarr's next refresh of the artist leaves `album` in the
+        library when it holds no file. RefreshAlbumService.ShouldDelete takes
+        out one that is not on the artist's list -- which holds the types the
+        metadata profile allows (SkyHookProxy.FilterAlbums), less the
+        exclusion list -- unless it was added by hand. The API never shows
+        that mark (see set_album_monitored_release), so an album of another
+        type counts as not kept. Hildegard Knef's box went so on 22 Dec 2026.
+        Raises when Lidarr cannot say."""
+        prof = self._get("/api/v1/metadataprofile/%d"
+                         % int(album["artist"]["metadataProfileId"]))
+
+        def allowed(rows: str, what: str) -> set:
+            return {r[what]["name"] for r in prof[rows] if r["allowed"]}
+
+        return (album.get("albumType") in allowed("primaryAlbumTypes", "albumType")
+                and not allowed("secondaryAlbumTypes", "albumType").isdisjoint(
+                    album.get("secondaryTypes") or ["Studio"])
+                and not allowed("releaseStatuses", "releaseStatus").isdisjoint(
+                    r.get("status") for r in album.get("releases") or [])
+                and album["foreignAlbumId"] not in {
+                    x["foreignId"] for x in self._get("/api/v1/importlistexclusion")})
+
     def _switch_orphans(self, album: Dict[str, Any], release_id: int) -> int:
         """How many of the files the album holds right now would lose their
         track if `release_id` became its monitored release; -1 when Lidarr

@@ -58,6 +58,36 @@ class _RateLimiter:
             self._last = time.monotonic()
 
 
+def raw_fingerprint(path: str, fpcalc: str = "fpcalc") -> Optional[List[int]]:
+    """Chromaprint of a file's first two minutes, as numbers that can be
+    compared here (no lookup, no key), or None when it cannot be read."""
+    try:
+        r = subprocess.run([fpcalc, "-raw", "-json", "-length", "120", str(path)],
+                           capture_output=True, timeout=120, text=True)
+        return [int(x) for x in json.loads(r.stdout)["fingerprint"]] or None
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("fpcalc -raw failed for %s: %s", path, exc)
+        return None
+
+
+def same_recording(a: Optional[List[int]], b: Optional[List[int]]) -> bool:
+    """Whether two raw fingerprints are one recording. Its rips and masterings
+    agree in 91-98% of the bits, a remix of it in 73%, another take or another
+    song in 55-60% (61 Alanis Morissette files, 22 Dec 2026). They may start up
+    to 7 s apart; less than 25 s in common says nothing."""
+    if not a or not b:
+        return False
+    for off in range(-60, 61):
+        x, y = a[max(0, off):], b[max(0, -off):]
+        n = min(len(x), len(y))
+        if n < 200:
+            continue
+        wrong = sum(bin(x[i] ^ y[i]).count("1") for i in range(0, n, 7))
+        if wrong <= 0.15 * 32 * len(range(0, n, 7)):
+            return True
+    return False
+
+
 class AcoustIDClient:
     def __init__(
         self,

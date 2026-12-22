@@ -614,6 +614,18 @@ NOT_AN_UPGRADE = "not an upgrade"
 _PARTIAL_EXTS = (".part", ".!qb", ".crdownload")
 
 
+def _left_behind(partial: Path) -> bool:
+    """A rip's log, sheet or picture whose download stopped a day ago. The
+    auto-deselect drops an owned album's sidecars with its audio, and what had
+    begun stays as `.!qB` for ever: `Express (Japan).log.!qB` kept Solid
+    Base's finished, owned album as "still downloading" for good. Music, an
+    image or anything unknown still means a download."""
+    from handadded import SIDECAR_EXTS      # inside: it would be a cycle
+    if partial.with_suffix("").suffix.lower() not in SIDECAR_EXTS:
+        return False
+    return time.time() - partial.stat().st_mtime > 86400
+
+
 def multichannel_over_library(lidarr, local_path, candidate) -> Optional[Tuple[int, int]]:
     """(the file's channels, the library's channels) when the local file has
     MORE channels than the library's copy of the track it matches; None for
@@ -687,7 +699,8 @@ def folder_fully_owned(lidarr, folder: Path, audios, artist_id=None):
     if not folder.exists():
         return None, "the folder is gone"
     try:
-        partial = [f for f in folder.rglob("*") if f.suffix.lower() in _PARTIAL_EXTS]
+        partial = [f for f in folder.rglob("*") if f.suffix.lower() in _PARTIAL_EXTS
+                   and not _left_behind(f)]
     except OSError as exc:
         return False, "the folder cannot be read (%s)" % exc
     if partial:

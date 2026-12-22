@@ -119,6 +119,22 @@ class Owned(unittest.TestCase):
         self.assertFalse(o._folder_fully_owned(self.album, "A", self.files)[0])
         self.assertIsNone(o._folder_fully_owned(self.root / "gone", "A", [])[0])
 
+    def test_a_left_behind_log_is_no_running_download(self):
+        # Solid Base / Express (Japan): the log was deselected half-way.
+        o = orch(self.root, FakeLidarr(self.cands([NOT_UPGRADE], [NOT_UPGRADE])), None)
+        log = self.album / "Express (Japan).log.!qB"
+        log.write_bytes(b"")
+        self.assertFalse(o._folder_fully_owned(self.album, "A", self.files)[0])
+        old = os.stat(log).st_mtime - 2 * 86400
+        os.utime(log, (old, old))
+        self.assertTrue(o._folder_fully_owned(self.album, "A", self.files)[0])
+        for name in ("03.flac.!qB", "disc.iso.!qB", "x.!qB"):
+            f = self.album / name
+            f.write_bytes(b"")
+            os.utime(f, (old, old))
+            self.assertFalse(o._folder_fully_owned(self.album, "A", self.files)[0], name)
+            f.unlink()
+
     def test_album_inside_a_discography_is_deselected_never_blocklisted(self):
         disco = self.root / "Disco"
         leaf = disco / "Vol 1"

@@ -50,7 +50,7 @@ class OwnedTwin(unittest.TestCase):
             list_tracks_for_album=lambda i: tracks[i])
         o._not_an_album_reason = lambda *a: ""
         o._isearch_one_album = lambda alb, st, qbt: searched.append(alb["id"]) or False
-        o._try_artist_fill = lambda aid, name, gaps, bl, qbt: (
+        o._try_artist_fill = lambda aid, name, gaps, bl, qbt, st=None: (
             artist_fill.extend(g[2] for g in gaps) or False)
         o.state = {}
         o._load_isearch_state = lambda: o.state
