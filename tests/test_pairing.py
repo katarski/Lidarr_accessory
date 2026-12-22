@@ -186,6 +186,62 @@ class Pairing(unittest.TestCase):
         o = _orch(_tracks(titles + ["Delta"]), files, numbers=nums)
         self.assertEqual(_run(o, files), {})              # no evidence at all
 
+    def test_a_song_whose_title_is_a_number_is_filed(self):
+        # '0=2' was downloaded with its whole album three times and never filed
+        titles = ["4:17 am", "0=2", "LOE", "ZIM", "VTA", "0", "5:45 am"]
+        files = [Path("/d/%02d %s.flac" % (i, t.replace(":", "_")))
+                 for i, t in enumerate(titles, 1)]
+        tags = {f.name: t for f, t in zip(files, titles)}
+        numbers = {f.name: (1, i) for i, f in enumerate(files, 1)}
+        o = _orch(_tracks(titles, filled=(1, 3, 4, 5, 6, 7)), files, tags, numbers)
+        self.assertEqual(_run(o, files), {"02 0=2.flac": 102})
+        # Chic's '26' alone, from a folder where the library has the rest
+        chic = ["Open Up", "Real People", "I Loved You More", "I Got Protection",
+                "Rebels Are We", "Chip Off the Old Block", "26"]
+        f = Path("/d/Chic - Real People - 07 - 26.flac")
+        o = _orch(_tracks(chic, filled=range(1, 7)), [f], {f.name: "26"},
+                  {f.name: (1, 7)})
+        self.assertEqual(_run(o, [f]), {f.name: 107})
+
+    def test_a_title_that_stands_in_brackets_is_a_title(self):
+        # Gary Numan's 'Outland', 15 of 18 with all 18 files in its folder
+        titles = ["(Interval 1)", "Confession", "My World Storm",
+                  "(Interval 2)", "Outland"]
+        names = ["Gary Numan - Outland - %02d - %s.flac" % (i, t)
+                 for i, t in enumerate(titles, 1)]
+        files = [Path("/d/" + n) for n in names]
+        for tags in ({}, dict(zip(names, titles))):
+            with self.subTest(tags=bool(tags)):
+                o = _orch(_tracks(titles, filled=(2, 3, 5)), files, tags)
+                self.assertEqual(_run(o, files), {names[0]: 101, names[3]: 104})
+
+    def test_a_title_written_without_its_brackets_is_that_title(self):
+        # Safri Duo's 'Everything Epilogue' is 'Everything (Epilogue)'
+        titles = ["Everything", "Everything (Epilogue)",
+                  "Everything (DJ Asle Deep Dub edit)", "Snakefood"]
+        f = Path("/d/06 - Everything Epilogue.flac")
+        o = _orch(_tracks(titles, filled=(1, 3, 4)), [f])
+        self.assertEqual(_run(o, [f]), {f.name: 102})
+        o = _orch(_tracks(titles, filled=(1, 2, 4)), [f])       # it has its file
+        self.assertEqual(_run(o, [f]), {})
+        # merely alike is not equal: no guess between a song's versions
+        f = Path("/d/06 - Everything Epilog.flac")
+        o = _orch(_tracks(titles, filled=(1, 3, 4)), [f])
+        self.assertEqual(_run(o, [f]), {})
+
+    def test_a_number_that_is_not_the_songs_title_names_nothing(self):
+        # tagged with its track number: number 7 is not the song called '7'
+        titles = ["7", "One", "Two", "Three", "Four", "Five", "Six"]
+        f = Path("/d/07.flac")
+        o = _orch(_tracks(titles), [f], {f.name: "7"}, {f.name: (1, 7)})
+        self.assertEqual(_run(o, [f]), {})
+        # a number in the file's name alone, and one no song is called
+        f = Path("/d/1-07.flac")
+        o = _orch(_tracks(titles), [f], {}, {})
+        self.assertEqual(_run(o, [f]), {})
+        o = _orch(_tracks(titles), [f], {f.name: "26"}, {f.name: (1, 3)})
+        self.assertEqual(_run(o, [f]), {})
+
     def test_a_transliterated_folder_meets_cyrillic_metadata(self):
         titles = ["Ветрове", "Стари мой приятелю", "Панаири"]
         files = [Path("/d/%02d - %s.mp3" % (i, t)) for i, t in enumerate(

@@ -5935,6 +5935,35 @@ class Orchestrator:
         # file in its folder and was quarantined as superseded.
         return titlematch.key(p.stem)
 
+    def _lossless_is_another_version(self, album_id: int, lossy: Path,
+                                     lossless: List[Path]) -> bool:
+        """Whether none of the `lossless` files called like `lossy` may take
+        its place: each is more than 5 s longer or shorter, and none is as long
+        as the song in Lidarr. The name alone set 27 right songs aside: of
+        Enrique Iglesias's 'Oyeme' (260 s) a FLAC of 136 s was kept and the MP3
+        of 261 s put away. A lossless file as long as the song wins as before:
+        then the lossy one is the wrong recording (97 of them). When Lidarr
+        cannot say how long the song is, both files stay."""
+        secs = self._audio_duration_seconds(lossy)
+        others = [self._audio_duration_seconds(p) for p in lossless]
+        if not secs or not all(others) or any(
+                abs(x - secs) <= 5.0 for x in others):
+            return False
+        names = {str(p) for p in [lossy, *lossless]}
+        try:
+            ids = {f.get("id") for f in
+                   self.lidarr.list_trackfiles_for_album(album_id) or []
+                   if str(Path(self.lidarr.lidarr_to_windows(
+                       str(f.get("path") or "")))) in names}
+            song = next((float(t.get("duration") or 0) / 1000.0 for t in
+                         self.lidarr.list_tracks_for_album(album_id) or []
+                         if t.get("trackFileId") and t["trackFileId"] in ids), 0.0)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("prefer-lossless: length of %s not known: %s",
+                         lossy.name, exc)
+            return True
+        return not song or not any(abs(x - song) <= 5.0 for x in others)
+
     def _prefer_lossless_in_album(
         self, album_rec: Dict[str, Any], artist_id: int, audios: List[Path],
     ) -> int:
@@ -5942,7 +5971,8 @@ class Orchestrator:
         Where a song exists as BOTH lossless and lossy in one album folder,
         keep the lossless and move the lossy one aside. Returns how many were
         moved. A lossy file with no lossless twin is never touched -- that is
-        the "lossy only when no lossless can be found" half of the rule.
+        the "lossy only when no lossless can be found" half of the rule. Nor is
+        one whose lossless namesake is another version of the song.
         """
         if not bool(getattr(self.cfg, "prefer_lossless_over_lossy", True)):
             return 0
@@ -5979,6 +6009,8 @@ class Orchestrator:
                        if p.exists() else 0)
             quarantine = folder / self.QUARANTINE_DIR
             for p in lossy:
+                if self._lossless_is_another_version(album_id, p, lossless):
+                    continue
                 try:
                     quarantine.mkdir(parents=True, exist_ok=True)
                     target = quarantine / p.name
@@ -8060,27 +8092,52 @@ class Orchestrator:
         def filled(t) -> bool:
             return bool(t.get("hasFile") or t.get("trackFileId"))
 
+        def unbracketed(title: Any) -> str:
+            """norm_title with the words in brackets left in."""
+            return norm_title(re.sub(r"[()\[\]{}]", " ", str(title or "")))
+
         keyed: Dict[str, List[Dict[str, Any]]] = {}
         for t in ordered:
             k = norm_title(t.get("title"))
             if k:
                 keyed.setdefault(k, []).append(t)
+        # A second key for a title with brackets, as it reads without them:
+        # Gary Numan's '(Interval 1)' has no other, and Safri Duo's 'Everything
+        # (Epilogue)' is 'Everything Epilogue' in the file. Equal only, never
+        # merely alike (title_match).
+        whole: Dict[str, List[Dict[str, Any]]] = {}
+        for t in ordered:
+            k = unbracketed(t.get("title"))
+            if k and k not in keyed and not self._GENERIC_TITLE_RE.match(k):
+                whole.setdefault(k, []).append(t)
+        alike = list(keyed)
+        keyed.update(whole)
 
         def evidence(p: Path) -> List[str]:
             out: List[str] = []
             for name in [self._tag_title(p)] + self._title_candidates_from_name(p):
-                k = norm_title(name or "")
+                k = norm_title(name or "") or unbracketed(name)
                 if k and not self._GENERIC_TITLE_RE.match(k) and k not in out:
                     out.append(k)
+            # A number the file is TAGGED with is its title when a song of the
+            # release is called that -- unless it is the file's own track
+            # number. Chic's '26' and '0=2' of 'Omar Rodriguez Lopez & John
+            # Frusciante' stayed missing from complete downloads: '26' says
+            # nothing (above), and '07 26' read as a song the release has not.
+            tag = str(self._tag_title(p) or "").strip()
+            k = norm_title(tag)
+            if (k.isdecimal() and k in keyed and k not in out and not (
+                    tag.isdecimal() and int(tag) == self._tag_disc_and_track(p)[1])):
+                out.insert(0, k)
             return out
 
         def title_match(keys: List[str]) -> List[str]:
             """The track titles this file's titles name, best first."""
             exact = [k for k in keys if k in keyed]
-            if exact or not keyed:
+            if exact or not alike:
                 return exact
             score = {tk: max(difflib.SequenceMatcher(None, k, tk).ratio()
-                             for k in keys) for tk in keyed}
+                             for k in keys) for tk in alike}
             ranked = sorted(score.items(), key=lambda kv: kv[1], reverse=True)
             if ranked[0][1] < 0.88:
                 return []
@@ -15663,6 +15720,8 @@ class Orchestrator:
                     # release with badly named files may be offered again.
                     return (f"unsure:songs-partly-match"
                             f"({matched}/{total})"), info
+                if self._holds_only_filed_songs(files, int(album_id), info):
+                    return f"unsure:every-song-filed-already({ac})", info
                 # The songs ARE this album -- allow it even when the file
                 # count differs from Lidarr's expectation (bonus tracks, a
                 # different pressing, an extra intro/outro file).
@@ -15678,6 +15737,52 @@ class Orchestrator:
         if ac > 0:
             return "accept", info                      # unknown expected count
         return "reject:no-audio", info
+
+    def _holds_only_filed_songs(self, files: List[Dict[str, Any]],
+                                album_id: int, info: Dict[str, Any]) -> bool:
+        """Whether a torrent can only bring songs the album has: each of its
+        files is another song that is filed, and no song that is missing is
+        among them. 'This Desert Life' (11 of 12, without its 'Hidden Track')
+        and 'Life Happens' (14 of 15) were taken three and four times in three
+        days, every time the same songs. False when Lidarr cannot say, and
+        when the torrent is lossless and a filed song is not: that is a gain."""
+        try:
+            gen = self._lidarr_generation()
+            rows = self.lidarr.list_tracks_for_album(album_id) or []
+            media = self.lidarr.album_trackfile_media(album_id) or []
+            if self._lidarr_generation() != gen or not media:
+                return False
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("filed songs of album %s not read: %s", album_id, exc)
+            return False
+        if info["is_lossless"] and not all(
+                str(q).lower().startswith(self._LOSSLESS_QUALITY_PREFIXES)
+                for _c, q in media):
+            return False
+        names = [self._norm_title(os.path.splitext(os.path.basename(
+                     str(f.get("name") or "")))[0]) for f in files
+                 if os.path.splitext(str(f.get("name") or ""))[1].lower()
+                 in _ALL_AUDIO_EXTS]
+
+        def close(name: str, title: str) -> bool:
+            return difflib.SequenceMatcher(None, title, name).ratio() >= 0.82
+
+        held, missing = [], []
+        for t in rows:
+            title = self._norm_title(t.get("title") or "")
+            if not title:
+                return False                 # '?': cannot be looked for
+            (held if t.get("hasFile") or t.get("trackFileId") else missing).append(title)
+        if not missing or not all(names) or any(
+                t in n or n in t or close(n, t) for n in names for t in missing):
+            return False
+        for n in names:                      # one song for each file, whole words
+            t = max((t for t in held if f" {t} " in f" {n} " or close(n, t)),
+                    key=len, default=None)
+            if t is None:
+                return False
+            held.remove(t)
+        return bool(names)
 
     @staticmethod
     def _blocklists(verdict: str) -> bool:
