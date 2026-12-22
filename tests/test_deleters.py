@@ -1306,16 +1306,18 @@ class PreferLosslessPerDiscFolder(unittest.TestCase):
         o = O.Orchestrator.__new__(O.Orchestrator)
         o.cfg = SimpleNamespace(prefer_lossless_over_lossy=True)
         rescanned = []
-        o.lidarr = SimpleNamespace(windows_to_lidarr=str,
-                                   rescan_folder=rescanned.append)
         audios = sorted(p for p in self.album.rglob("*") if p.is_file())
+        o.lidarr = SimpleNamespace(       # it knows the files, none is a song's
+            windows_to_lidarr=str, rescan_folder=rescanned.append,
+            list_trackfiles_for_artist=lambda a: [],
+            unmapped_files=lambda: {str(p): {} for p in audios})
         self.assertEqual(o._prefer_lossless_in_album({"id": 7}, 1, audios), 1)
         q = O.Orchestrator.QUARANTINE_DIR
         self.assertEqual(
             sorted(str(p.relative_to(self.album)).replace("\\", "/")
                    for p in self.album.rglob("*") if p.is_file()),
             ["CD1/01 - Intro.flac", "CD1/02 - Ветрове.mp3", "CD1/02 - Другая.flac",
-             "CD2/01 - Intro.mp3", "CD2/02 - Song.flac", f"CD2/{q}/02 - Song.mp3"])
+             f"CD2/{q}/02 - Song.mp3", "CD2/01 - Intro.mp3", "CD2/02 - Song.flac"])
         self.assertEqual(rescanned, [str(self.album / "CD2")])
 
 

@@ -37,7 +37,22 @@ class PreferLosslessLength(unittest.TestCase):
             if dead:
                 raise OSError("no answer")
             return [{"id": 9, "path": str(self.filed)}, {"id": 8, "path": "/x"}]
+
+        def link(files):
+            self.assertEqual([(f["path"], f["trackIds"]) for f in files],
+                             [(str(self.flac), [3])])
+            self.filed = self.flac
+            return 5
+        quality = {"quality": {"id": 6}}
         o.lidarr = SimpleNamespace(
+            list_trackfiles_for_artist=lambda a: [
+                {"id": 9, "path": str(self.filed), "albumId": 7}],
+            unmapped_files=lambda: {str(p): quality for p in (self.lossy, self.flac)
+                                    if p != self.filed},
+            get_album=lambda a: {"id": 7, "artist": {"path": str(self.dir.parent)},
+                                 "releases": [{"id": 1, "monitored": True}]},
+            files_on_other_releases=lambda a: {}, import_open=lambda *a: False,
+            manual_import_apply_files=link, wait_for_command=lambda *a, **k: None,
             windows_to_lidarr=str, lidarr_to_windows=str,
             rescan_folder=lambda p: 1, list_trackfiles_for_album=files,
             list_tracks_for_album=lambda aid: [
@@ -64,10 +79,11 @@ class PreferLosslessLength(unittest.TestCase):
 
     def test_two_files_of_one_length_need_no_question(self):
         self.assertEqual(self._run(261, 257, 300), 1)
-        self.assertEqual(self.asked, [])
+        self.assertEqual(self.asked, [7])       # only how the link went
 
-    def test_an_unreadable_length_is_as_before(self):
-        self.assertEqual(self._run(None, 136, 260), 1)
+    def test_an_unreadable_lossy_file_goes_for_the_song_only(self):
+        self.assertEqual(self._run(None, 136, 260), 0)
+        self.assertEqual(self._run(None, 258, 260), 1)
 
     def test_the_songs_length_unknown_both_stay(self):
         self.assertEqual(self._run(261, 136, 0), 0)

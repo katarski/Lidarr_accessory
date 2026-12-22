@@ -28,7 +28,7 @@ import time
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import requests
 
@@ -2514,6 +2514,43 @@ class LidarrClient:
             logger.warning("unmapped_files failed: %s", exc)
             return None
         return {str(f["path"]): f.get("quality") for f in rows if f.get("path")}
+
+    def files_on_other_releases(self, album: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """{path: quality} of the files Lidarr has on the releases of `album`
+        that are NOT monitored. No other list names them: the ones by artist
+        and by album show the monitored release's, unmapped_files those of no
+        release. None when it could not be asked."""
+        ids: Set[int] = set()
+        gen, out = self.failure_generation, {}
+        for r in album.get("releases") or []:
+            if not r.get("monitored") and r.get("id"):
+                ids |= {int(t["trackFileId"]) for t in self.list_tracks_for_release(
+                    int(album["id"]), int(r["id"])) if t.get("trackFileId")}
+        todo = sorted(ids)
+        try:
+            while todo:
+                for f in self._get("/api/v1/trackfile", trackFileIds=todo[:100]) or []:
+                    if f.get("path") and f.get("albumId") == album["id"]:
+                        out[str(f["path"])] = f.get("quality")
+                todo = todo[100:]
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("files_on_other_releases(%s) failed: %s",
+                           album.get("id"), exc)
+            return None
+        return out if self.failure_generation == gen else None
+
+    def rename_files(self, artist_id: int, file_ids: List[int]) -> Optional[int]:
+        """Lidarr moves files of its own to the names it gives them; the
+        records go along. The command id, None when it did not take it."""
+        try:
+            resp = self._post("/api/v1/command", {
+                "name": "RenameFiles", "artistId": int(artist_id),
+                "files": list(file_ids)})
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("RenameFiles of %d file(s) failed: %s",
+                           len(file_ids), exc)
+            return None
+        return resp.get("id") if isinstance(resp, dict) else None
 
     def list_tracks_for_album(self, album_id: int) -> List[Dict[str, Any]]:
         """Return the track list for an album (SELECTED release only)."""
