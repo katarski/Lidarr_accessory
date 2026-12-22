@@ -118,6 +118,19 @@ class Pairing(unittest.TestCase):
                   numbers={"Everything.flac": (1, 7)})
         self.assertEqual(_run(o, files[4:5]), {"Everything.flac": 107})
 
+    def test_a_version_spelt_out_stands_above_the_number(self):
+        # The Beatles (2018): the Esher demos are filed, a second copy of one
+        # is numbered 1 like the 2018 mix.
+        files = [Path("/d/01 - Back in the U.S.S.R. (Esher demo).flac"),
+                 Path("/d/02 - Dear Prudence.flac")]
+        tracks = _tracks(["Back in the U.S.S.R. (2018 mix)", "Dear Prudence (2018 mix)",
+                          "Back in the U.S.S.R. (Esher demo)",
+                          "Dear Prudence (Esher demo)"], filled={3, 4})
+        o = _orch(tracks, files,
+                  tags={f.name: f.stem.split(" - ", 1)[1] for f in files},
+                  numbers={f.name: (1, i) for i, f in enumerate(files, 1)})
+        self.assertEqual(_run(o, files), {files[1].name: 102})
+
     def test_a_plain_title_is_the_first_version(self):
         files = [Path("/d/Song.flac")]
         o = _orch(_tracks(["Song (album version)", "Song (live)"]), files,

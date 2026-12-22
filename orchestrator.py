@@ -7857,29 +7857,35 @@ class Orchestrator:
                 return []                   # two tracks fit as well: no answer
             return [ranked[0][0]]
 
-        def same_version(p: Path, k: str,
-                         cands: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        def same_version(p: Path, k: str, cands: List[Dict[str, Any]],
+                         nums: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             """`cands` that are the version the file names, when the release
             has several of one song. norm_title drops what stands in brackets,
             so on `Safri Duo / Episode II` 'Everything', 'Everything
             (Epilogue)' and 'Everything (DJ Asle Deep Dub edit)' are one key:
             a second copy of the Epilogue, its own track filled, would have
-            gone in as the Deep Dub edit."""
+            gone in as the Deep Dub edit. A version the file spells out stands
+            above its number: The Beatles' '01 - Back in the U.S.S.R. (Esher
+            demo)' is not track 1 '(2018 mix)'. Otherwise the number (`nums`)
+            decides, then the closest title."""
             same = keyed[k]
             full = [_match_key(t.get("title") or "") for t in same]
             if len(set(full)) < 2:
-                return cands
+                return nums or cands
             names = [n for n in [self._tag_title(p)]
                      + self._title_candidates_from_name(p)
                      if n and norm_title(n) == k]
             said = [_match_key(n) for n in names]
+            spelt = any(re.search(r"[(\[{]", n) for n in names)
             fit = [t for t, f in zip(same, full) if f in said]
-            if not fit and any(re.search(r"[(\[{]", n) for n in names):
+            if nums and not (spelt and fit):
+                return nums
+            if spelt and not fit:
                 near = [max(difflib.SequenceMatcher(None, w, f).ratio()
                             for w in said) for f in full]
                 fit = [t for t, r in zip(same, near) if r >= max(near) - 0.01]
             # A file that names no version is the record's first one.
-            return [t for t in cands if t in (fit or same[:1])]
+            return [t for t in nums + cands if t in (fit or same[:1])]
 
         def numbered(p: Path) -> List[Dict[str, Any]]:
             disc, n = self._tag_disc_and_track(p)
@@ -7915,7 +7921,7 @@ class Orchestrator:
             if not cands:
                 continue                    # already in the library (or a dupe)
             nums = [t for t in numbered(p) if t in cands]
-            fits = nums or same_version(p, k, cands)
+            fits = same_version(p, k, cands, nums)
             if not fits:
                 continue                    # the version it is has its file
             t = fits[0]
