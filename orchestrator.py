@@ -7856,7 +7856,9 @@ class Orchestrator:
         - Lidarr has this album's files among these, all of them, and no
           other album's;
         - most of its files are more than 5 s off the songs they stand for
-          (a compilation shares recordings rightly, and those fit);
+          (a compilation shares recordings rightly, and those fit); of one to
+          three files, every one (the harvest had put three songs of 1995 into
+          the emptied cast recording, and three were too few to be asked);
         - a COMPLETE album has a song as long as each of the files, and each
           SOUNDS like one of its files: nothing leaves that is not kept there;
         - the two songs are not one recording to MusicBrainz either."""
@@ -7885,7 +7887,8 @@ class Orchestrator:
             if int(t.get("trackFileId") or 0) in mine:
                 song_of[here[mine[int(t["trackFileId"])]]] = t
         known = [abs(lasts(t) - secs[p]) for p, t in song_of.items() if lasts(t)]
-        if len(known) < 4 or 2 * sum(d > 5.0 for d in known) <= len(known):
+        most = len(known) if len(known) < 4 else len(known) // 2 + 1
+        if not known or sum(d > 5.0 for d in known) < most:
             return None
 
         from acoustid_client import raw_fingerprint, same_recording
@@ -7930,7 +7933,9 @@ class Orchestrator:
         another album's songs only (_album_these_files_are): what was done, ""
         for nothing. Looked into once per state of the folder (`seen`), not
         every pass: it reads every file's length."""
-        key = "songs:" + str(album_dir)
+        # "songs:" until 22 Dec 2026: "its own" was then said of any folder of
+        # up to three songs without a look
+        key = "songs2:" + str(album_dir)
         now = [self._names_signature(album_dir, audios),
                _album_track_file_count(album_rec)]
         prev = seen.get(key)

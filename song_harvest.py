@@ -52,7 +52,7 @@ import unicodedata
 import claims
 import titlematch
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 logger = logging.getLogger("song_harvest")
 
@@ -518,11 +518,39 @@ def _same_song_title(a: Any, b: Any) -> bool:
     return spoken(a) == spoken(b)
 
 
+# Two recordings of one title are the same performance when MusicBrainz has them
+# this close (what orchestrator._held_file_verdict calls the same song, too).
+# The harvest's matches of 20-22 Dec 2026: 0 to 1.1 s for remasters and
+# compilations, 4.1 to 9.2 s for other performances. A file is further off its own entry than that, so its length
+# alone does not tell the two apart.
+_SAME_LENGTH_MS = 3000
+
+
+def songs_held(lidarr, artist_id: int
+               ) -> Optional[Dict[str, List[Tuple[str, int]]]]:
+    """{MusicBrainz recording: [(album title, length in ms), ...]} of every
+    song of the artist that has its file in the library; None when Lidarr
+    failed to answer."""
+    gen = _failures(lidarr)
+    out: Dict[str, List[Tuple[str, int]]] = {}
+    for alb in lidarr.list_albums_for_artist(int(artist_id)) or []:
+        if not int((alb.get("statistics") or {}).get("trackFileCount") or 0):
+            continue
+        for t in lidarr.list_tracks_for_album(int(alb["id"])) or []:
+            rec = str(t.get("foreignRecordingId") or "")
+            if rec and (t.get("hasFile") or t.get("trackFileId")):
+                out.setdefault(rec, []).append(
+                    (str(alb.get("title") or ""), int(t.get("duration") or 0)))
+    return out if _failures(lidarr) == gen else None
+
+
 def acoustid_verify(
     matches: Iterable[Match],
     acoustid,
     min_score: float = 0.5,
     require: bool = False,
+    held: Optional[Callable[[int], Optional[
+        Dict[str, List[Tuple[str, int]]]]]] = None,
 ) -> Tuple[List[Match], List[Tuple[Match, str]]]:
     """
     Final gate before anything moves: confirm the FINGERPRINT agrees.
@@ -538,6 +566,14 @@ def acoustid_verify(
     `require=False` keeps a match whose fingerprint is simply unknown (no
     fpcalc, no network, nothing in the database -- common for obscure 1930s
     sides). `require=True` drops anything unproven.
+
+    `held(artist id)` gives the songs the library has (songs_held). A file that
+    is one of THOSE recordings by its sound is not the wanted song, though title
+    and artist are the same, when MusicBrainz has the wanted one longer or
+    shorter than that and the file is nearer to the one we have. Twice, on 20
+    and 22 Dec 2026, three songs of Alanis Morissette's 1995 album were filed as
+    the 2019 cast recording's, whose songs have the same names: the fingerprint
+    had named the 1995 recordings, and was asked for title and artist only.
 
     Returns (verified, rejected_with_reason).
     """
@@ -570,6 +606,22 @@ def acoustid_verify(
                 and m.want.recording_id in (res.get("recording_ids") or ())):
             ok.append(m)
             continue
+        # Not proven: is it a recording the library has on another album?
+        if held is not None and m.want.recording_id and m.want.duration_ms:
+            have = held(m.want.artist_id)
+            if have is None:
+                bad.append((m, "Lidarr did not say which recordings it has"))
+                continue
+            twins = [(abs(ms - m.want.duration_ms),
+                      abs(ms - m.src.duration_ms), album)
+                     for rec in res.get("recording_ids") or ()
+                     for album, ms in have.get(rec, ())]
+            if (twins and min(twins)[0] > _SAME_LENGTH_MS
+                    and min(t[1] for t in twins) < m.delta_ms):
+                bad.append((m, "it is the recording on %r, which has it; the "
+                            "wanted one is %.1fs longer or shorter"
+                            % (min(twins)[2][:40], min(twins)[0] / 1000.0)))
+                continue
         # The fingerprint must name the SAME song. A mismatch here means the
         # tags lied -- exactly the garbage this gate exists to stop.
         if got_t and not _same_song_title(got_t, m.want.title):
@@ -870,6 +922,17 @@ def harvest_pass(
              "matched": 0, "imported": 0, "albums": 0, "no_quality": 0,
              "busy": 0}
     albums: set = set()
+    songs: Dict[int, Dict[str, List[Tuple[str, int]]]] = {}
+
+    def held(artist_id: int) -> Optional[Dict[str, List[Tuple[str, int]]]]:
+        """songs_held, asked once an artist and pass."""
+        if artist_id not in songs:
+            found = songs_held(lidarr, artist_id)
+            if found is None:
+                return None
+            songs[artist_id] = found
+        return songs[artist_id]
+
     budget = max(0, int(max_files))
     for src_dir in sources:
         if not src_dir or not os.path.isdir(src_dir):
@@ -900,9 +963,12 @@ def harvest_pass(
                 logger.info("%s", line)
             if rep.matches and acoustid is not None:
                 # LAST gate before anything moves: the fingerprint must agree.
+                asked = _failures(lidarr)
                 verified, unproven = acoustid_verify(
                     rep.matches, acoustid, min_score=acoustid_min_score,
-                    require=acoustid_required)
+                    require=acoustid_required, held=held)
+                # Not answered is not judged: the folder is looked at again.
+                whole = whole and _failures(lidarr) == asked
                 for m, why in unproven:
                     logger.warning("harvest: AcoustID rejected %s -- %s",
                                    os.path.basename(m.src.path)[:40], why)
