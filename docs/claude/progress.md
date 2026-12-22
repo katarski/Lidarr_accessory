@@ -2,6 +2,14 @@
 
 Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest first, unchanged. Commit ids are DANIEL's or the scratch clone's as each entry says.
 
+## 2026-12-22 05:59 Deployed 05:59: guard-20261222-bughunt5 (999ceea)
+
+- New: a song whose title is a number is filed ("0=2", "26"); titles in brackets are paired ("(Interval 1)", "Everything (Epilogue)"); a torrent that can only bring songs the album already has is dropped, not blocklisted ("This Desert Life", "Life Happens"); "prefer lossless" no longer puts the right MP3 aside for a FLAC of another length (27 songs on 10 albums had that; nothing is moved back).
+- Suite 900/900. Undo: `git revert -m 1 999ceea`, deploy as guard-20261222-bughunt4.
+- First passes of bughunt4 (04:59-05:14, 05:36-05:46): 0 failed, 13328 and 44111 set aside with all 229 entries unchanged, the Knef box is back (48248, 96 of 96), 111,806 audio files before and after.
+- Decided by the session: the 31 folders without an album stay as they are (five of the six that could be added are compilations, remix or live, which Dan does not want added; files stay and play).
+- Next (cue-live256): the re-link step for songs that have a wrong file while the right one lies beside it (291 songs in 58 folders): only the link changes, no file is moved or deleted; a recorded replay first, then one album, then a few per pass. Also: "Prince - Live 1991-1993" was accepted without a look at its contents.
+
 ## 2026-12-22 04:38 Deployed: guard-20261222-bughunt4 (613e29f)
 
 - New: (1) an incomplete album whose folder holds only recordings of another, complete album of the artist (length, then fingerprints compared here) has its folder renamed to `/music/Music/.set_aside/<artist>/<album>`; nothing deleted; never for an album Lidarr's refresh would drop at 0 files (type, status, exclusion list). Replay: Jagged Little Pill cast 13328 and Natalie Cole Christmas With You 44111, no other. (2) A release already taken for an album is passed over for 30 days unless more is missing. (3) A half-loaded log no longer blocks a purge. (4) A folder that is another record of a filed album's name goes to the record step (brings back the Knef box).
