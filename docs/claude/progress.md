@@ -2,6 +2,12 @@
 
 Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest first, unchanged. Commit ids are DANIEL's or the scratch clone's as each entry says.
 
+## 2026-12-22 03:26 cue_pipeline STOPPED: the audit makes Lidarr drop an album's file records. Do not start it before the hotfix
+
+- Step 1 of the audit sends anyReleaseOk=True; Lidarr then unlinks every file of that album and rescans. Older versions did it too; 26902c6 reaches more such albums. Touched in this pass: Gladiator 47165 (22 files), Hildegard Knef box 47447 (94, then the album left Lidarr by its refresh), Da Bomb 29664 (1). No music file deleted.
+- Stopped 03:26:18 by the session (`docker stop cue_pipeline`). No rollback to 0e1b273: same request there.
+- Next: branch hotfix-20261222-unlink (cue-live256), review, deploy, recovery of the three albums by the pipeline itself.
+
 ## 2026-12-22 02:57 Deployed: guard-20261222-bughunt2 (26902c6)
 
 - The audit files only onto empty tracks of an album that holds files, by title and (library files) by length within 5 s; never by position there, never a file Lidarr holds for another album; a version spelt out in a title stands above its number; a match carried over from another release never replaces a filed song; repeated-search and SearXNG-down fixes N4, N10, N11.
