@@ -8,6 +8,7 @@ import os
 import random
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -176,6 +177,51 @@ class SetAside(unittest.TestCase):
         self._untouched()
         self.assertEqual(self.compared, [])
 
+    def _three_files(self):
+        for n in (4, 5):
+            (self.cast / f"0{n} - x.flac").unlink()
+        self.tracks[1][3]["trackFileId"] = 0
+        self.albums[0]["statistics"]["trackFileCount"] = 3
+
+    def test_three_songs_of_another_album_go_too(self):
+        # 22 Dec: 'Ironic', 'Forgiven' and 'You Learn' of 1995 in the cast
+        # recording, 3 of 23, were "its own" because they were fewer than four
+        self._three_files()
+        self._audit()
+        self.assertFalse(self.cast.exists())
+        self.assertIn("set aside: all 3 file(s) are songs of 'Pill'",
+                      self.rows[-1][-1])
+
+    def test_what_was_said_of_three_songs_unasked_does_not_count(self):
+        self._three_files()
+        files = sorted(self.cast.glob("*.flac"))
+        self.report.with_suffix(".seen.json").write_text(json.dumps({
+            "songs:" + str(self.cast): [
+                Orchestrator._names_signature(self.cast, files), 3,
+                time.time(), "its own"]}))
+        self._audit()
+        self.assertFalse(self.cast.exists())
+
+    def test_of_three_songs_every_one_must_be_off(self):
+        self._three_files()
+        self.tracks[1][2]["duration"] = self.secs["c"] * 1000
+        self._audit()
+        self.assertEqual(self.rescans, [])
+        self.assertEqual(self.compared, [])
+
+    def test_of_four_songs_most_are_enough(self):
+        self.tracks[1][2]["duration"] = self.secs["c"] * 1000
+        self._audit()
+        self.assertFalse(self.cast.exists())
+
+    def test_songs_of_unknown_length_are_no_reason(self):
+        self._three_files()
+        for t in self.tracks[1]:
+            t["duration"] = 0
+        self._audit()
+        self.assertEqual(self.rescans, [])
+        self.assertEqual(self.compared, [])
+
     def test_a_recording_both_albums_list_stays(self):
         self.tracks[1][2]["foreignRecordingId"] = "rec-2-3"
         self._audit()
@@ -288,7 +334,7 @@ class SetAside(unittest.TestCase):
         seen = Path(self.report).with_suffix(".seen.json")
         d = json.loads(seen.read_text())
         seen.write_text(json.dumps({k: v for k, v in d.items()
-                                    if not k.startswith("songs:")}))
+                                    if not k.startswith("songs2:")}))
         self.rows.clear()
         self._audit()
         self.assertFalse(self.cast.exists())
