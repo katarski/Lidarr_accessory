@@ -203,6 +203,32 @@ class Pairing(unittest.TestCase):
                   {f.name: (1, 7)})
         self.assertEqual(_run(o, [f]), {f.name: 107})
 
+    def test_a_title_that_stands_in_brackets_is_a_title(self):
+        # Gary Numan's 'Outland', 15 of 18 with all 18 files in its folder
+        titles = ["(Interval 1)", "Confession", "My World Storm",
+                  "(Interval 2)", "Outland"]
+        names = ["Gary Numan - Outland - %02d - %s.flac" % (i, t)
+                 for i, t in enumerate(titles, 1)]
+        files = [Path("/d/" + n) for n in names]
+        for tags in ({}, dict(zip(names, titles))):
+            with self.subTest(tags=bool(tags)):
+                o = _orch(_tracks(titles, filled=(2, 3, 5)), files, tags)
+                self.assertEqual(_run(o, files), {names[0]: 101, names[3]: 104})
+
+    def test_a_title_written_without_its_brackets_is_that_title(self):
+        # Safri Duo's 'Everything Epilogue' is 'Everything (Epilogue)'
+        titles = ["Everything", "Everything (Epilogue)",
+                  "Everything (DJ Asle Deep Dub edit)", "Snakefood"]
+        f = Path("/d/06 - Everything Epilogue.flac")
+        o = _orch(_tracks(titles, filled=(1, 3, 4)), [f])
+        self.assertEqual(_run(o, [f]), {f.name: 102})
+        o = _orch(_tracks(titles, filled=(1, 2, 4)), [f])       # it has its file
+        self.assertEqual(_run(o, [f]), {})
+        # merely alike is not equal: no guess between a song's versions
+        f = Path("/d/06 - Everything Epilog.flac")
+        o = _orch(_tracks(titles, filled=(1, 3, 4)), [f])
+        self.assertEqual(_run(o, [f]), {})
+
     def test_a_number_that_is_not_the_songs_title_names_nothing(self):
         # tagged with its track number: number 7 is not the song called '7'
         titles = ["7", "One", "Two", "Three", "Four", "Five", "Six"]

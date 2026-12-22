@@ -8060,16 +8060,31 @@ class Orchestrator:
         def filled(t) -> bool:
             return bool(t.get("hasFile") or t.get("trackFileId"))
 
+        def unbracketed(title: Any) -> str:
+            """norm_title with the words in brackets left in."""
+            return norm_title(re.sub(r"[()\[\]{}]", " ", str(title or "")))
+
         keyed: Dict[str, List[Dict[str, Any]]] = {}
         for t in ordered:
             k = norm_title(t.get("title"))
             if k:
                 keyed.setdefault(k, []).append(t)
+        # A second key for a title with brackets, as it reads without them:
+        # Gary Numan's '(Interval 1)' has no other, and Safri Duo's 'Everything
+        # (Epilogue)' is 'Everything Epilogue' in the file. Equal only, never
+        # merely alike (title_match).
+        whole: Dict[str, List[Dict[str, Any]]] = {}
+        for t in ordered:
+            k = unbracketed(t.get("title"))
+            if k and k not in keyed and not self._GENERIC_TITLE_RE.match(k):
+                whole.setdefault(k, []).append(t)
+        alike = list(keyed)
+        keyed.update(whole)
 
         def evidence(p: Path) -> List[str]:
             out: List[str] = []
             for name in [self._tag_title(p)] + self._title_candidates_from_name(p):
-                k = norm_title(name or "")
+                k = norm_title(name or "") or unbracketed(name)
                 if k and not self._GENERIC_TITLE_RE.match(k) and k not in out:
                     out.append(k)
             # A number the file is TAGGED with is its title when a song of the
@@ -8087,10 +8102,10 @@ class Orchestrator:
         def title_match(keys: List[str]) -> List[str]:
             """The track titles this file's titles name, best first."""
             exact = [k for k in keys if k in keyed]
-            if exact or not keyed:
+            if exact or not alike:
                 return exact
             score = {tk: max(difflib.SequenceMatcher(None, k, tk).ratio()
-                             for k in keys) for tk in keyed}
+                             for k in keys) for tk in alike}
             ranked = sorted(score.items(), key=lambda kv: kv[1], reverse=True)
             if ranked[0][1] < 0.88:
                 return []
