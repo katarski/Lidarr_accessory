@@ -137,6 +137,7 @@ def apply_env_overrides(cfg: Dict[str, Any]) -> Dict[str, Any]:
     put("lidarr", "held_auto_resolve_max_per_pass", "HELD_AUTO_RESOLVE_MAX", int)
     put("lidarr", "held_auto_discard_unwanted", "HELD_AUTO_DISCARD_UNWANTED", _as_bool)
     put("lidarr", "held_auto_discard_max_per_pass", "HELD_AUTO_DISCARD_MAX", int)
+    put("lidarr", "held_sound_discard_max_per_pass", "HELD_SOUND_DISCARD_MAX", int)
     put("lidarr", "held_auto_discard_library_max_per_pass", "HELD_AUTO_DISCARD_LIBRARY_MAX", int)
     put("lidarr", "tag_identify_pre_split", "TAG_IDENTIFY_PRE_SPLIT", _as_bool)
     put("lidarr", "prefer_multichannel", "PREFER_MULTICHANNEL", _as_bool)
@@ -1687,6 +1688,8 @@ def main() -> int:
             lidarr_cfg.get("held_auto_resolve_max_per_pass", 6)),
         held_auto_discard_unwanted=bool(
             lidarr_cfg.get("held_auto_discard_unwanted", True)),
+        held_sound_discard_max_per_pass=int(
+            lidarr_cfg.get("held_sound_discard_max_per_pass", 0) or 0),
         held_auto_discard_max_per_pass=int(
             lidarr_cfg.get("held_auto_discard_max_per_pass", 20)),
         held_auto_discard_library_max_per_pass=int(

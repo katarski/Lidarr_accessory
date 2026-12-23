@@ -559,6 +559,9 @@ class OrchestratorConfig:
     # delete un-imported audio, which is why it is a switch of its own.
     held_auto_discard_unwanted: bool = True
     held_auto_discard_max_per_pass: int = 20
+    # Held downloads whose every song the library plays already, told by the
+    # sound (by_sound.py), deleted per pass; 0 = only said ("would remove").
+    held_sound_discard_max_per_pass: int = 0
     # Of those, rows whose library summary says the library has the album: each
     # is checked file by file against the library (a Lidarr import preview,
     # ~5-20 s), so fewer per pass.
@@ -19515,6 +19518,160 @@ class Orchestrator:
                         "deleted this pass", done)
         return done
 
+    # Folders one curator pass listens to at most: each file is read for two
+    # minutes, and so are the library files it is compared with.
+    _HEARD_PER_PASS = 2
+    _HEARD_TTL = 7 * 86400.0
+
+    def _held_by_sound(self, it: Dict[str, Any], folder: Path):
+        """by_sound.judge for a held folder: the list, or None when it cannot
+        be said (no fpcalc or AcoustID, no artist of Lidarr's in it, Lidarr
+        failing, a disc image or a video in it)."""
+        from collections import Counter
+        import by_sound
+        import song_harvest as SH
+        from acoustid_client import raw_fingerprint
+        from dedup_downloads import VIDEO_EXTS
+        ac = getattr(self, "acoustid", None)
+        if ac is None or not getattr(ac, "enabled", False):
+            return None
+        exts = {p.suffix.lower() for p in folder.rglob("*") if p.is_file()}
+        if exts & (set(VIDEO_EXTS) | (self._HELD_MEDIA_EXTS - set(_ALL_AUDIO_EXTS))):
+            return None
+        files = SH.scan_folder(str(folder))
+        if not files or len(files) != len(self._held_audio_files(folder)):
+            return None
+        gen, missed = self._lidarr_generation(), ac.unanswered
+        ids = {f.path: ac.identify_file(f.path) for f in files}
+        if ac.unanswered != missed:
+            return None
+        # Whose songs they are, the sound says too: the box 'Simply... Dusty'
+        # was held as by 'The Lana Sisters With Al Saxon', its first song's.
+        by_mbid = {str(a.get("foreignArtistId") or ""): a
+                   for a in self.lidarr.artists() or []}
+        votes = Counter(m for r in ids.values() for m in (r or {}).get("artist_ids") or ()
+                        if m in by_mbid)
+        who = [by_mbid[m] for m, _n in votes.most_common(3)]
+        named = self.lidarr.find_artist(str(it.get("artist") or "")) if it.get("artist") else None
+        if named and named.get("id") not in {a.get("id") for a in who}:
+            who.append(named)
+        songs: List[Any] = []
+        wanted, index = set(), {}
+        for a in who:
+            aid = int(a["id"])
+            path_of = {int(t["id"]): str(t.get("path") or "") for t in
+                       self.lidarr.list_trackfiles_for_artist(aid) or []}
+            for al in self.lidarr.list_albums_for_artist(aid) or []:
+                if not _album_track_file_count(al):
+                    continue
+                for t in self.lidarr.list_tracks_for_album(int(al["id"])) or []:
+                    p = path_of.get(int(t.get("trackFileId") or 0))
+                    if p and not self._is_put_aside(Path(p)):
+                        songs.append(by_sound.Song(
+                            str(t.get("title") or ""),
+                            str(t.get("foreignRecordingId") or ""),
+                            str(al.get("title") or ""),
+                            str(self.lidarr.lidarr_to_windows(p)),
+                            float(t.get("duration") or 0) / 1000.0))
+            for key, rows in SH.build_wanted_index(self.lidarr, aid).items():
+                index.setdefault(key, []).extend(rows)
+                wanted |= {w.recording_id for w in rows if w.recording_id}
+        # The harvest's own question: would it file one of them?
+        took, _no = SH.acoustid_verify(
+            SH.match_files(files, index, tolerance_seconds=float(getattr(
+                self.cfg, "harvest_duration_tolerance", 10.0))).matches,
+            ac, min_score=float(getattr(self.cfg, "harvest_acoustid_min_score", 0.5)),
+            held=lambda i: SH.songs_held(self.lidarr, i))
+        if not who or self._lidarr_generation() != gen:
+            return None
+        fpcalc, prints = getattr(ac, "fpcalc", None) or "fpcalc", {}
+
+        def sound(p: str):
+            if p not in prints:
+                prints[p] = raw_fingerprint(p, fpcalc)
+            return prints[p]
+        heard = by_sound.judge(files, songs, wanted, {m.src.path for m in took},
+                               ids.get, sound)
+        return heard if self._lidarr_generation() == gen else None
+
+    def _discard_held_copies(self, budget: int = 0) -> int:
+        """The held downloads whose every song the library plays already, by
+        the sound (by_sound.py), go -- whatever they are called. For those
+        _auto_discard_held_unwanted leaves: it reads names, titles and lengths,
+        and where several albums share a title one of them has a gap.
+
+        The same are never touched: a root, the harvest's keep folder and what
+        it has pending, a hand-added folder, an assembly's source, a download
+        still running, a folder the harvest has not judged as it is now. What a
+        folder was found to be is kept with its row until the folder changes
+        (or a week). At most `budget` are deleted a pass; 0 = none, it is only
+        said: "would remove", once a day."""
+        store, cfg = self.held, self.cfg
+        lpath = getattr(cfg, "harvest_ledger_file", None)
+        if (store is None or not getattr(cfg, "harvest_enabled", False)
+                or getattr(cfg, "harvest_dry_run", True)
+                or not lpath or not Path(lpath).is_file()):
+            return 0
+        import by_sound
+        import song_harvest as SH
+        ledger = SH.HarvestLedger(str(lpath))
+        norm = lambda p: os.path.normpath(str(p)).replace("\\", "/")  # noqa: E731
+        busy = {norm(s) for s in (ledger.pending or {})} | {
+            norm(p) for r in (ledger.pending or {}).values()
+            if isinstance(r, dict) for p in r.get("paths") or []}
+        keep = norm(cfg.harvest_keep_dir) if getattr(cfg, "harvest_keep_dir", "") else ""
+        root = norm(cfg.watch_root) if getattr(cfg, "watch_root", None) else ""
+        planned = self._held_assembly_sources()
+        done, listens = 0, self._HEARD_PER_PASS
+        for it in sorted(store.list(), key=lambda i: float(i.get("created") or 0)):
+            src = norm(it.get("source_path") or "")
+            folder = Path(it.get("source_path") or "")
+            if (not root or not src.startswith(root + "/")
+                    or (keep and (src == keep or src.startswith(keep + "/")))
+                    or src in planned or handadded.protected(str(folder)) is not None
+                    or any(p == src or p.startswith(src + "/") for p in busy)
+                    or not folder.is_dir()):
+                continue
+            sig = SH.folder_signature(str(folder))
+            if not ledger.judged(str(folder), sig):
+                continue
+            was = it.get("sound") if isinstance(it.get("sound"), dict) else {}
+            fresh = (was.get("sig") == sig
+                     and time.time() - float(was.get("at") or 0) < self._HEARD_TTL)
+            if fresh and not was.get("spare"):
+                continue
+            if fresh and budget <= 0 and time.time() - float(was.get("said") or 0) < 86400:
+                continue
+            if fresh and budget > 0 and done >= budget:
+                continue
+            # A verdict that deletes is never read from the store: the library
+            # and its gaps may have changed since.
+            if budget > 0 or not fresh:
+                if listens <= 0:
+                    continue
+                if not self._held_download_finished(folder):
+                    continue
+                listens -= 1
+                heard = self._held_by_sound(it, folder)
+                if heard is None:
+                    continue
+                was = {"sig": sig, "at": time.time(), "spare": by_sound.spare(heard),
+                       "why": by_sound.said(heard)}
+                store.update(it["id"], sound=was)
+                if not was["spare"]:
+                    logger.info("held by sound: %s stays -- %s", folder.name, was["why"])
+                    continue
+            size = sum(p.stat().st_size for p in folder.rglob("*") if p.is_file())
+            if budget <= 0:
+                store.update(it["id"], sound=dict(was, said=time.time()))
+                logger.info("held by sound: would remove %s (%.0f MB): %s",
+                            folder, size / 1e6, was["why"])
+                continue
+            if done < budget and SH.folder_signature(str(folder)) == sig:
+                done += bool(self._held_discard_row(
+                    it, folder, "%s; %.0f MB" % (was["why"], size / 1e6)))
+        return done
+
     def _held_lidarr_types(self, artist: str, album: str) -> List[str]:
         """The secondary types (Compilation, Live ...) Lidarr gives the
         artist's albums of this title: 'Cross Road (14 classic grooves)'
@@ -19861,6 +20018,12 @@ class Orchestrator:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("held curator: unwanted-download discard "
                                "failed: %s", exc)
+            try:
+                self._discard_held_copies(budget=max(0, int(getattr(
+                    self.cfg, "held_sound_discard_max_per_pass", 0) or 0)))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("held curator: judging downloads by their "
+                               "sound failed: %s", exc)
         refreshed = 0
         now = time.time()
         discard_live = bool(
@@ -20854,6 +21017,8 @@ class Orchestrator:
          "Delete a held download nothing wants: no such album in the library, no monitored Lidarr album missing it, and the song harvest judged it and found nothing wanted (owner, 1 Nov 2026: 'delete them'). The only auto-resolve that deletes un-imported audio."),
         ("lidarr.held_auto_discard_max_per_pass", "lidarr", "held_auto_discard_max_per_pass", "Delete unwanted: max / pass", "int", 20,
          "How many unwanted held downloads may be deleted per curator pass, oldest first."),
+        ("lidarr.held_sound_discard_max_per_pass", "lidarr", "held_sound_discard_max_per_pass", "Delete copies told by their sound: max / pass", "int", 0,
+         "Held downloads whose every song the library plays already, by the fingerprint and the length, whatever the folder is called: each file is a copy (as good or worse) or a live take, remix or edit nothing wants, and none is a song Lidarr misses, a better file, or unknown. 0 = delete nothing, only say 'would remove' in the log."),
         ("lidarr.held_auto_discard_library_max_per_pass", "lidarr", "held_auto_discard_library_max_per_pass", "Delete library copies: max / pass", "int", 10,
          "Of those, held downloads of an album the library has: deleted when no file is better than the library's file of that song (same title and variant, length within 3 s; Lidarr's quality profile), and when that cannot be judged, when the folder as a whole is no better (format, channels, bit depth, sample rate); compilations and best-ofs go without that check. One with a better file stays as an upgrade (owner, 1 and 5 Nov 2026). Each is a Lidarr import preview; 0 turns this part off."),
         ("lidarr.assembly_interval_seconds", "lidarr", "assembly_interval_seconds", "Assembly: interval (s)", "int", 1800,
@@ -21097,6 +21262,7 @@ class Orchestrator:
             "lidarr.held_auto_discard_unwanted",
             "lidarr.held_auto_discard_max_per_pass",
             "lidarr.held_auto_discard_library_max_per_pass",
+            "lidarr.held_sound_discard_max_per_pass",
             "lidarr.assembly_interval_seconds",
             "lidarr.assembly_max_albums_per_pass",
             "lidarr.assembly_hunt_per_pass",
