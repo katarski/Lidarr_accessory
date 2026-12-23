@@ -350,6 +350,7 @@ class Assembled(unittest.TestCase):
                         "title": "Ironic", "score": .9, "recording_ids": [rec]}):
                 self.assertEqual(ask("/x/4.mp3", track_), ok)
                 self.assertFalse(ask("/x/4.mp3", dict(track_, duration=300000)))
+                self.assertEqual(ask("/x/4.mp3", dict(track_, duration=245000)), ok)
 
 
 class Client:

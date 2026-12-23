@@ -15417,6 +15417,11 @@ class Orchestrator:
 
         def is_song(path: str, t: Dict[str, Any]) -> bool:
             src = SH.read_tags(path)
+            # The very recording, where MusicBrainz has another pressing's
+            # length: 'Little by Little' lasts 139 s here and 156 s there.
+            if (self._known_as(Path(path), t) and src.duration_ms and abs(
+                    src.duration_ms - float(t.get("duration") or 0)) <= 20000):
+                return True
             want = SH.WantedTrack(
                 str(t.get("title") or ""), int(t.get("id") or 0),
                 int(album["id"]), str(album.get("title") or ""), aid,
