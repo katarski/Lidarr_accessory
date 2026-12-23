@@ -8,7 +8,8 @@ Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest fir
   after bughunt10's first pass (18 names gone, 1 file fewer). The FLACs are gone for good, no second copy.
 - **Extent** (Lidarr's history): 615 songs in 80 albums since 2026-07-24; today 429 songs in 63 albums are still lossy, 79 lossless again, 107 without a file. List: lab repo `lab/agents/cue-scout311/lossless-lost.tsv`.
 - **Fix:** `lidarr.py _no_worse_over_better()` behind all four ways a ManualImport is sent: rank in the artist's quality profile, file by file; an outage sends nothing; files already in the artist's folder stay with
-  their caller (a right song over a wrong one). `tests/test_keep_better.py`, whole suite 1,069 OK. Tag `guard-20261223-keepbetter`, undo `dep8.sh d8096a1 guard-20261223-bughunt10` with NOWAIT=1.
+  their caller (a right song over a wrong one). `tests/test_keep_better.py`, whole suite 1,069 OK. Live 09:39 as `guard-20261223-keepbetter` (real album 189, 13 FLACs: 13 of 13 MP3s refused, FLACs allowed, nothing sent), undo `dep8.sh d8096a1 guard-20261223-bughunt10` with NOWAIT=1.
+- After every deploy: `tools/lossless_check.py PRE.disk POST.disk` (lists of snap8.sh) must say NOW LOSSY 0.
 - **Open** (cue-scout311): such a folder has to count as owned (else it is tried again each pass); the 63 albums back in lossless by the pipeline's own search (the profile has upgradeAllowed=false, so Lidarr never looks for them itself).
 
 ## 2026-12-23 08:29 OPEN, order 311 (Dan, 08:24): torrents in qBittorrent whose files are gone
