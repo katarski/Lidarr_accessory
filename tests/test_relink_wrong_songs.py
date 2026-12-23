@@ -327,6 +327,17 @@ class Relink(unittest.TestCase):
         self._audit()
         self.assertEqual([len(s) for s in self.sent], [1])
 
+    def test_one_file_named_after_two_songs_is_sent_for_one(self):
+        """'04 - 3. Movement' is '3. Movement' and, the number taken for a
+        track's, 'Movement'. Lidarr keeps one record per path."""
+        self.tracks[1][0]["title"], self.tracks[1][1]["title"] = "Movement", "3. Movement"
+        self.tracks[1][1].update(duration=139000, trackFileId=0)
+        self._link(2, self._file("Avril - Sux - 14 - Avalanche", 300, "Avalanche"))
+        self.right.unlink()
+        self._file("Avril - Sux - 04 - 3. Movement", 139)
+        self._audit()
+        self.assertEqual([len(s) for s in self.sent], [1])
+
     def test_of_several_that_fit_the_lossless_then_the_nearest(self):
         disc = self.dir / "A disc"
         mp3 = self._file("Avril - Sux - 01 - Cannonball", 139, folder=disc, ext=".mp3")

@@ -8144,12 +8144,15 @@ class Orchestrator:
                 said.append(whole(self._tag_title(wrong)))
             if names is None:
                 names = {p: named(p) for p in unfiled}
-            fits = as_long(t, [p for p in unfiled if title in names[p]])
+            # One file for two songs, and Lidarr fails after it has taken all
+            # the files of the import off their songs.
+            left = [p for p in unfiled if p not in [x[2] for x in out]]
+            fits = as_long(t, [p for p in left if title in names[p]])
             if len(fits) != 1 or like(title, said):
                 fits = [p for p in fits or as_long(t, [
-                            p for p in unfiled if like(title, names[p])
+                            p for p in left if like(title, names[p])
                             and not set(names[p]) & set(titles)])
-                        if p not in [x[2] for x in out] and self._known_as(p, t)]
+                        if self._known_as(p, t)]
                 known = self._known_as(wrong, t) if fits else None
                 if fits and not (known and _same_song_title(
                         known.get("title"), t.get("title"))):
