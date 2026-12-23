@@ -6229,7 +6229,10 @@ class Orchestrator:
                      self._audio_duration_seconds(p)],
                     [x for x in better if home and at(x).startswith(home + "/")
                      and ((quality.get(at(x)) or {}).get("quality") or {}).get("id")
-                     and x not in [r for _, r in songs]]) if len(on) == 1 else None
+                     and x not in [r for _, r in songs]
+                     # Yma Sumac's 'Earthquake!' as FLAC is 'Karibe taki'
+                     and not (self._is_another_song(x, on[0])
+                              and self._known_as(p, on[0]))]) if len(on) == 1 else None
                 if right is None:
                     unfit.append(f)
                 else:
