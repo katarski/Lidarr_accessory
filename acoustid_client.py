@@ -306,6 +306,8 @@ class AcoustIDClient:
                 result = self._best(data)
         if not answered and stale is not None:
             return stale
+        if fp and not answered:
+            self.unanswered += 1
         # Only a real answer is remembered. A failed fingerprint or a rejected
         # lookup must NOT be stored, or a spell of bad key / no network would
         # be baked in as "no match" for every file it touched.
@@ -313,6 +315,10 @@ class AcoustIDClient:
             self._cache[ckey] = {"result": result, "at": time.time()}
             self._save_cache()
         return result
+
+    # Files AcoustID gave no answer for (network, a refused key): None from
+    # identify_file is then no "not known".
+    unanswered = 0
 
     # ---- persistent result cache -----------------------------------------
 

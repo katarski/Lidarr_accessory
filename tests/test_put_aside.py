@@ -312,6 +312,35 @@ class PutAside(unittest.TestCase):
                     self._track(2)["trackFileId"] = self._track(1)["trackFileId"]
                 self._both_stay()
 
+    def test_a_right_lossy_file_does_not_make_room_for_another_song(self):
+        """Yma Sumac's 'Earthquake!' (197 s): the MP3 of 199.8 s is the song by
+        its sound, the FLAC of that name and 193.3 s is 'Karibe taki'."""
+        for flac, mp3, links in ((("Karibe taki", "r-9"), ("Song (Earthquake)", "r-1"), False),
+                                 (("Song", "r-9"), ("Song", "r-1"), True),
+                                 (("Karibe taki", "r-1"), ("Song", "r-1"), True),
+                                 (("Karibe taki", "r-9"), ("Karibe taki", "r-9"), True),
+                                 (("Karibe taki", "r-9"), None, True),
+                                 (None, ("Song", "r-1"), True)):
+            with self.subTest(flac=flac, mp3=mp3):
+                self.setUp()
+                self._track(1)["foreignRecordingId"] = "r-1"
+                self._twins(lossy=203, flac=196)
+                says = {self.flac.name: flac, self.mp3.name: mp3}
+                self.o.acoustid = SimpleNamespace(enabled=True, identify_file=lambda p: (
+                    says[Path(p).name] and {
+                        "title": says[Path(p).name][0], "score": 0.98,
+                        "recording_ids": [says[Path(p).name][1]]}))
+                if links:
+                    self.assertEqual(self._prefer(), 1)
+                    self.assertEqual(self.li.of("Song"), "Album (1999)/01 - Song.flac")
+                else:
+                    self._both_stay()
+                    self.o._put_file_aside(self.mp3, self.dir / OLD)
+                    self.li.files[self.li._record(self.mp3)]["path"] = str(
+                        self.dir / OLD / self.mp3.name)
+                    self._empty()                       # back beside the others
+                    self.assertEqual(self.li.of("Song"), "Album (1999)/01 - Song.mp3")
+
     def test_a_song_lost_in_the_link_moves_nothing(self):
         self._twins()
         self._file("02 - Other.flac", 100, track=self._track(2))
@@ -497,6 +526,17 @@ class PutAside(unittest.TestCase):
         self.assertTrue(p.exists())
         self.assertEqual(self._empty(), "")
         self.assertEqual((len(self.li.sent), self.li.renamed), (1, []))
+
+    def test_an_old_folder_that_cannot_go_is_not_emptied_every_pass(self):
+        """Each time it costs one of the pass's folders, and a pass that came
+        to that limit is followed by another."""
+        (self.dir / OLD).mkdir()
+        with mock.patch.object(Path, "rmdir", side_effect=OSError("busy")), \
+                self.assertLogs(orchestrator.logger, "WARNING"):
+            self._empty()
+        self.assertEqual(self.folders, [9])
+        self.assertEqual(self._empty(), "")
+        self.assertEqual(self.folders, [9])
 
     def test_an_album_without_the_old_folder_costs_nothing(self):
         self._file("01 - Song.flac", 200, track=self._track(1))

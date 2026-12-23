@@ -79,6 +79,7 @@ def _setup(dlx_titles=None, lands=True):
     lid = _Lidarr(root, **({"dlx_titles": dlx_titles} if dlx_titles else {}))
     o = Orchestrator.__new__(Orchestrator)
     o.lidarr = lid
+    o.cfg = SimpleNamespace()
     o._SETTLE_POLL = 0
     imported = []
 
@@ -145,6 +146,40 @@ class DeluxeSwitch(unittest.TestCase):
         out = o._switch_to_fitting_release({"id": 5, "title": "Album"}, 3, folder)
         self.assertEqual((lid.switches, imported), ([], []))
         self.assertIn("no bigger release fits", out)
+
+    def test_an_edition_with_another_version_is_not_tried(self):
+        """ATB's 'Movin' Melodies': beside its 15 songs lies a second file
+        named 'Signum remix'; the 16-track release has a radio edit there. By
+        titles without what stands in brackets all 16 fit, by the pairing 15:
+        the 15 songs were filed there and back again (22 Dec 2026)."""
+        d, o, root, lid, imported = _setup(
+            dlx_titles=("Alpha", "Beta (Signum remix)", "Beta (radio edit)"))
+        self.addCleanup(d.cleanup)
+        folder = Path(d.name) / "Movin' Melodies (1999)"
+        folder.mkdir()
+        files = [folder / ("Artist - Album - %02d - %s" % x) for x in (
+            (1, "Alpha.flac"), (2, "Beta (Signum mix).flac"),
+            (2, "Beta (Signum remix).mp3"))]
+        for p in files:
+            p.write_bytes(b"x")
+        lid.list_trackfiles_for_album = lambda i: [
+            {"path": str(p)} for p in files[:2]]
+        o._tag_title = lambda p: "" if "Alpha" in p.name else "Beta (Signum remix)"
+        o._read_audio_title = lambda p: o._tag_title(p) or "Alpha"
+        get = lid.get_album
+        lid.get_album = lambda i: dict(get(i), releases=[
+            {"id": STD, "trackCount": 2, "monitored": True},
+            {"id": DLX, "trackCount": 3, "monitored": False}])
+        out = o._switch_to_fitting_release({"id": 5, "title": "Album"}, 3, folder)
+        self.assertEqual((lid.switches, imported), ([], []))
+        self.assertIn("no bigger release fits", out)
+        # with its own file for the third song it is
+        files[2].rename(folder / "Artist - Album - 03 - Beta (radio edit).mp3")
+        o._tag_title = lambda p: ""
+        o._read_audio_title = lambda p: p.stem.split(" - ")[-1]
+        o._settled_tracks = lambda *a: lid.list_tracks_for_album(5)
+        o._switch_to_fitting_release({"id": 5, "title": "Album"}, 3, folder)
+        self.assertEqual(lid.switches[:1], [DLX])
 
     def test_a_switch_that_files_nothing_more_is_undone(self):
         # Counting Crows / This Desert Life: 11 of 11 became 11 of 12, a gap
