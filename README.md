@@ -448,7 +448,8 @@ pass, 0 = off; the passes go on until nothing is left, though nothing changes on
 disk). Where names do not settle it, AcoustID does: the wrong file bears the
 song's name (Lidarr renames it so after a wrong link), the right one only nearly,
 several fit, or the songs of an album play one another. Then the right file must
-be known as the song's own recording. One that another song has goes to its song
+be known as the song's own recording. A file AcoustID knows as another song is never
+linked, whatever its name. One that another song has goes to its song
 only when that other song gets a file in the same import: its own, or when that is
 not in the folder one that is left over (it plays another song before and after).
 Albums without a spare file are looked into too, 300 a pass. Without AcoustID such

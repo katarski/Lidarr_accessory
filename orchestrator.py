@@ -8162,6 +8162,8 @@ class Orchestrator:
             if (tag and whole(tag) not in (title, norm_title(t.get("title")))
                     and not self._tag_is_lidarrs(fits[0], tracks)):
                 continue
+            if self._is_another_song(fits[0], t):
+                continue                     # Lidarr's name for a wrong link
             out.append((t, wrong, fits[0]))
         return out + self._filed_crosswise(tracks, filed, unfiled, out)
 
@@ -8249,6 +8251,15 @@ class Orchestrator:
         rec = str(track.get("foreignRecordingId") or "")
         got = self._heard(path) if rec else None
         return got if got and rec in (got.get("recording_ids") or ()) else None
+
+    def _is_another_song(self, path: Path, track: Dict[str, Any]) -> bool:
+        """AcoustID knows the file, by another title and not as the track's
+        recording: Celia Cruz's 'Afro-cubana - 08 - Chango y loro' is 'Mi
+        desesperacion' (23 Dec 2026)."""
+        from song_harvest import _same_song_title
+        got = self._heard(path) or {}
+        return bool(got.get("title")) and not _same_song_title(
+            got["title"], track.get("title")) and self._known_as(path, track) is None
 
     @staticmethod
     def _tag_is_lidarrs(path: Path, tracks: Sequence[Dict[str, Any]]) -> bool:

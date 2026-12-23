@@ -650,10 +650,24 @@ class Relink(unittest.TestCase):
         self._audit()
         self.assertEqual([len(s) for s in self.sent], [1])
 
-    def test_acoustid_is_asked_only_in_doubt(self):
+    def test_without_doubt_acoustid_is_asked_about_the_right_file_only(self):
         self._audit()
         self.assertEqual(self._of(1), self.right.name)
-        self.assertEqual(self.asked, [])
+        self.assertEqual(set(self.asked), {self.right.name})
+
+    def test_a_file_named_after_the_song_that_is_another_one(self):
+        """Celia Cruz's 'Afro-cubana - 08 - Chango y loro' is as long and is
+        'Mi desesperacion': Lidarr named it after a wrong link."""
+        self._sounds(self.right, "Mi desesperacion", "rec-88")
+        self._stays()
+        for title, rec, score in (("Cannonball", "rec-88", 0.98), ("", "rec-88", 0.98),
+                                  ("The Cannon Ball Song", "rec-1", 0.98),
+                                  ("Mi desesperacion", "rec-88", 0.3)):
+            with self.subTest(title or "no title"):
+                self.setUp()
+                self._sounds(self.right, title, rec, score=score)
+                self._audit()
+                self.assertEqual(self._of(1), self.right.name)
 
     def test_a_file_named_like_the_song_stays(self):
         # another take of it, maybe the one he wants
