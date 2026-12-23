@@ -7215,6 +7215,22 @@ class Orchestrator:
             for k in sorted(d, key=lambda k: float(
                     (d[k] or {}).get("ts") or 0))[:len(d) - 500]:
                 d.pop(k, None)
+        self._save_grab_targets(d)
+
+    def keep_grab_folder(self, thash: str, folder: Any) -> None:
+        """The torrent `thash` is about to leave qBittorrent with its files
+        kept: what they were fetched for is known by its hash alone (our
+        record, or Lidarr's queue row, which goes with the torrent), so the
+        folder is written beside it. _grab_target_for_folder reads it."""
+        d, h = self._grab_targets(), str(thash or "").lower()
+        rec = d.get(h) or self._queue_target_for_hash(h)
+        if not h or not rec:
+            return
+        d[h] = dict({k: v for k, v in rec.items() if k != "source"},
+                    root=str(folder), ts=rec.get("ts") or time.time())
+        self._save_grab_targets(d)
+
+    def _save_grab_targets(self, d: Dict[str, Any]) -> None:
         p = self._grab_targets_path()
         if p:
             try:
@@ -7403,6 +7419,12 @@ class Orchestrator:
                     qrec = self._queue_target_for_hash(thash)
                     if qrec:
                         return dict(qrec, hash=thash, root=root)
+            # Its torrent left the client before the folder was done
+            # (keep_grab_folder).
+            for thash, rec in d.items():
+                root = str(rec.get("root") or "").replace("\\", "/").rstrip("/")
+                if root and (fr == root or fr.startswith(root + "/")):
+                    return dict(rec, source="recorded", hash=thash, root=root)
         except Exception as exc:  # noqa: BLE001
             logger.debug("grab target lookup failed for %s: %s", folder, exc)
         return None
@@ -18784,6 +18806,18 @@ class Orchestrator:
             return set()
         self._ledger_tops_cache = (key, tops)
         return tops
+
+    def worked_on(self, folder: Any) -> bool:
+        """Whether the pipeline has had this top-level download folder in its
+        hands: its ledger names it. Then a file missing there is one the
+        pipeline moved, converted or split."""
+        root = getattr(self.cfg, "watch_root", None) or getattr(
+            self.cfg, "staging_root", None)
+        try:
+            rel = Path(folder).relative_to(Path(root))
+        except (TypeError, ValueError):
+            return False
+        return len(rel.parts) == 1 and rel.parts[0].lower() in self._ledger_tops()
 
     def _adopt_untracked_downloads(self, budget: int = 10,
                                    min_age: float = 86400.0) -> int:

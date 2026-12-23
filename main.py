@@ -236,6 +236,8 @@ def apply_env_overrides(cfg: Dict[str, Any]) -> Dict[str, Any]:
     put("qbittorrent", "stalled_grace_days", "QBIT_STALLED_GRACE_DAYS", int)
     put("qbittorrent", "stalled_blocklist", "QBIT_STALLED_BLOCKLIST", _as_bool)
     put("qbittorrent", "lifecycle_recheck_seconds", "QBIT_LIFECYCLE_RECHECK", int)
+    put("qbittorrent", "spent_after_hours", "QBIT_SPENT_AFTER_HOURS", float)
+    put("qbittorrent", "spent_per_pass", "QBIT_SPENT_PER_PASS", int)
     put("qbittorrent", "dead_grab_reaper", "QBIT_DEAD_GRAB_REAPER", _as_bool)
     put("qbittorrent", "dead_grab_grace_minutes", "QBIT_DEAD_GRAB_GRACE_MINUTES", int)
     put("qbittorrent", "dead_grab_grace_hours", "QBIT_DEAD_GRAB_GRACE_HOURS", int)  # legacy
@@ -910,7 +912,7 @@ def qbt_auto_deselect_loop(
     cue_seen: "Optional[set]" = None,
     handadded_path: Optional[Path] = None,
     grab_targets_path: Optional[Path] = None,
-    held_adder=None,
+    held_adder=None, worked_on=None, on_release=None,
 ) -> None:
     """
     Poll qBittorrent on a schedule. Two jobs per pass:
@@ -1015,6 +1017,14 @@ def qbt_auto_deselect_loop(
     except (TypeError, ValueError):
         hand_over_days = 3.0
     hand_over_after = int(max(0.0, hand_over_days) * 86400)
+    # One whose own files the pipeline took or changed leaves already after
+    # this many quiet hours, at most spent_per_pass a pass (0 = only said).
+    try:
+        spent_after = int(float(qcfg.get("spent_after_hours", 1)) * 3600)
+        spent_per_pass = int(qcfg.get("spent_per_pass", 0) or 0)
+    except (TypeError, ValueError):
+        spent_after, spent_per_pass = 3600, 0
+    spent_said: Dict[str, float] = {}
 
     def _enqueue_folder_cues(folder: str) -> None:
         """#8a: a music torrent just completed -> enqueue any .cue in its
@@ -1134,6 +1144,11 @@ def qbt_auto_deselect_loop(
                         completed_seen),
                     on_leftovers=held_adder,
                     hand_over_after_seconds=hand_over_after,
+                    spent_after_seconds=spent_after,
+                    spent_budget=spent_per_pass,
+                    worked_on=worked_on,
+                    on_release=on_release,
+                    spent_said=spent_said,
                 )
                 _save_lifecycle_state(lifecycle_state_path, lifecycle_checked,
                                       completed_seen)
@@ -2330,6 +2345,8 @@ def main() -> int:
                     # go to the held curator (deleted unless better).
                     "held_adder": ((lambda folder, why="": orch._hold_leftovers(
                         Path(folder), why)) if orch.held is not None else None),
+                    "worked_on": orch.worked_on,
+                    "on_release": orch.keep_grab_folder,
                 },
                 daemon=True,
                 name="cue-qbt",

@@ -1399,6 +1399,39 @@ def _deselected_audio_on_disk(files: List[Dict[str, Any]], folder: str) -> List[
     return out
 
 
+def _originals_gone(files: List[Dict[str, Any]], folder: str) -> tuple:
+    """(gone, all) of the torrent's SELECTED music files: how many of them are
+    no longer on disk under their own name. The pipeline works inside the
+    torrent's folder: it moves songs into the library, makes .flac of .dsf and
+    cuts an image into its songs. A torrent that lacks one of its files cannot
+    be checked or seeded any more, whatever else lies in the folder."""
+    root = str(folder).rstrip("/")
+    top, base = os.path.basename(root), os.path.dirname(root)
+    want = [str(f.get("name") or "").replace("\\", "/") for f in files or []
+            if f.get("priority", 1) != 0 and os.path.splitext(
+                str(f.get("name") or ""))[1].lower() in AUDIO_EXTS | {".iso"}]
+    gone = sum(1 for n in want if not os.path.exists(
+        os.path.join(base, n) if n == top or n.startswith(top + "/")
+        else os.path.join(root, n)))
+    return gone, len(want)
+
+
+def _disk_trouble(qbt: QbtClient, category: str) -> str:
+    """The name of a torrent of ANOTHER category that misses its files, or "".
+    The pipeline never touches those, so then it is not the pipeline that took
+    files away but a disk or share that is gone. No category to tell ours from
+    the others by, or no answer: said as trouble too."""
+    want = str(category or "").strip().lower()
+    if not want:
+        return "(no category is configured)"
+    every = qbt.torrents()
+    if not every:
+        return "(qBittorrent lists nothing)"
+    return next((str(t.get("name") or "?") for t in every
+                 if str(t.get("state") or "").lower() == "missingfiles"
+                 and str(t.get("category") or "").strip().lower() != want), "")
+
+
 def _release_to_held(qbt: QbtClient, t: Dict[str, Any], folder: str,
                      download_root: str, leftovers: List[str],
                      on_leftovers: Optional[Callable[..., None]],
@@ -1516,6 +1549,11 @@ def torrent_lifecycle_pass(
     on_progress: Optional[Callable[[], None]] = None,
     on_leftovers: Optional[Callable[..., None]] = None,
     hand_over_after_seconds: int = 0,
+    spent_after_seconds: int = 0,
+    spent_budget: int = 0,
+    worked_on: Optional[Callable[[str], bool]] = None,
+    on_release: Optional[Callable[[str, str], None]] = None,
+    spent_said: Optional[Dict[str, float]] = None,
 ) -> tuple:
     """
     Manage COMPLETED music torrents by how much of their content the pipeline
@@ -1545,6 +1583,21 @@ def torrent_lifecycle_pass(
     (soundtracks of artists Lidarr lacks, discographies, a record Lidarr's
     search could not read). The sweep goes on judging the folder; only the
     client lets go.
+
+    A done torrent whose own files the pipeline took or changed (_originals_gone)
+    need not wait for that: it can neither seed nor be checked again. It leaves
+    the client the same way, its data untouched, once its folder has been quiet
+    for `spent_after_seconds`; the folder goes to the held curator and the
+    later passes. The owner, 23 Dec 2026: "qbittorrent has torrents where files
+    are deleted. at some ponint track why the torrent is still present": five,
+    at 1 of 273 to 12 of 13 songs, held by "is not an album the library holds
+    complete; keeping data for a later pass". Only when `worked_on(folder)`
+    says the pipeline has had the folder in its hands, and never while a
+    torrent of another category misses files as well (_disk_trouble: a disk is
+    away). At most `spent_budget` leave per pass; 0 = none, it is only said
+    ("would remove", once a day per torrent, `spent_said`). `on_release(hash,
+    folder)` is told first: what the torrent was fetched for is known by its
+    hash alone.
 
     Non-music torrents (no selected audio -- TV, movies) are ignored.
     Reads the real download folder, so it never deletes a torrent whose files
@@ -1591,6 +1644,7 @@ def torrent_lifecycle_pass(
 
     removed = paused = 0
     walked = 0
+    spent_left, trouble = max(0, int(spent_budget or 0)), None
     for t in qbt.torrents(category=category):
         if not _lifecycle_owns(t):
             continue  # still downloading -> the deselect pass owns it
@@ -1710,6 +1764,44 @@ def torrent_lifecycle_pass(
             # WebUI to resolve.
             reaped = False
             done_at = float(t.get("completion_on") or 0)
+            if (spent_after_seconds > 0 and on_leftovers is not None
+                    and done_at > 0 and worked_on is not None
+                    and now - max(done_at, _folder_newest_mtime(folder))
+                    >= spent_after_seconds):
+                gone, of = _originals_gone(files, folder)
+                if gone and worked_on(folder):
+                    if trouble is None:
+                        trouble = _disk_trouble(qbt, category)
+                        if trouble:
+                            emit(f"lifecycle: torrents miss files, one that is "
+                                 f"not the pipeline's too ({trouble!r}) -- a "
+                                 f"disk may be away, none is removed for it")
+                    why = ("the pipeline took or changed %d of its %d music "
+                           "file(s), so it cannot seed or be checked again; %d "
+                           "song(s) still on disk" % (gone, of, on_disk))
+                    if trouble:
+                        pass
+                    elif spent_left > 0:
+                        if on_release is not None:
+                            try:
+                                on_release(h, folder)
+                            except Exception as exc:  # noqa: BLE001
+                                emit(f"lifecycle: {name!r} stays: what it was "
+                                     f"fetched for could not be kept: {exc}")
+                                continue
+                        if _release_to_held(qbt, t, folder, download_root,
+                                            leftovers, on_leftovers, emit,
+                                            why=why):
+                            spent_left -= 1
+                            removed += 1
+                            if checked is not None:
+                                checked.pop(h, None)
+                            continue
+                    elif spent_said is not None and (
+                            now - spent_said.get(h, 0) >= 86400):
+                        spent_said[h] = now
+                        emit(f"lifecycle: would remove the torrent entry of "
+                             f"{name!r}, its files left on disk: {why}")
             if (hand_over_after_seconds > 0 and on_leftovers is not None
                     and done_at > 0
                     and now - done_at >= hand_over_after_seconds
