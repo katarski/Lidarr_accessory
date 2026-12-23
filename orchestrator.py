@@ -14328,6 +14328,7 @@ class Orchestrator:
         # video
         r"(?i)\b(bd ?rip|blu ?-? ?ray|bdremux|hdtv|pdtv|dvd ?rip|dvd ?[59]|"
         r"hd ?rip|web ?-? ?dl|x ?26[45]|h\.? ?26[45]|xvid|divx|"
+        r"(?:sat|vhs|tv|dvb)-?rip|"
         r"[0-9]{3,4}p|mkv|avi|vob|ifo"
         # 3D / CAD asset packs
         r"|3d ?-? ?models?|3dsky|3ddd|v ?-? ?ray|fbx|\*\.max|3ds ?max"
@@ -14431,11 +14432,57 @@ class Orchestrator:
             rows = self.lidarr.list_albums_for_artist(key) or []
             got = [(a.get("id"), str(a.get("title") or ""),
                     0 < int((a.get("statistics") or {}).get("totalTrackCount") or 0)
-                    <= _album_track_file_count(a)) for a in rows]
+                    <= _album_track_file_count(a),
+                    str(a.get("releaseDate") or "")[:4]) for a in rows]
             if self._lidarr_generation() == gen:
                 cache[key] = got
-        return [t for i, t, whole in got if (whole or not complete)
+        return [t for i, t, whole, _year in got if (whole or not complete)
                 and (exclude is None or i is None or int(i) != int(exclude))]
+
+    def _says_the_other_year(self, artist_id, album_id, title: str) -> str:
+        """The complete album of the artist that has the gap's very title and
+        whose year release `title` says, while it does not say the gap's; or
+        "". 'Inner Circle - Da Bomb - 1996, FLAC' names 'Da Bomb', but that
+        of 1996, 12 of 12, not the 14 songs of 2011: grabbed 34 times for them
+        from July to December 2026. So was the 'Never Never Land' of 2000 for
+        the entry of 2002."""
+        self._artist_album_titles(artist_id)
+        rows = (getattr(self, "_isearch_albums", None) or {}).get(
+            int(artist_id or 0)) or []
+        gap = next((r for r in rows if album_id is not None and r[0] is not None
+                    and int(r[0]) == int(album_id)), None)
+        said = set(re.findall(r"(?<!\d)(?:19|20)\d\d(?!\d)", title))
+        name = titlematch.key(gap[1]) if gap else ""      # "" for '÷' and '×'
+        if not name or not said or gap[3] in said or not int(gap[3] or 0) > 1000:
+            return ""
+        return next((f"{t} ({year})" for i, t, whole, year in rows
+                     if whole and i != gap[0] and year in said
+                     and titlematch.key(t) == name), "")
+
+    def _own_words(self, album: str, artist: str) -> List[str]:
+        """The words by which a release can say it is this album: not the
+        artist's, no article, no edition word, no number. [] for an album that
+        has none ('1977', 'ABBA')."""
+        by = set(titlematch.words(artist))
+        return [w for w in titlematch.words(album)
+                if len(w) > 1 and w not in by and not titlematch.is_decor(w)
+                and w not in self._TITLE_STOPWORDS]
+
+    def _says_no_word_of(self, album: str, artist: str, title: str) -> bool:
+        """Whether `title` has not one word of the album's own, in any
+        spelling. The artist's name alone is likeness enough for a short
+        album title: 'Nat King Cole - Greatest Love Songs' was 0.51 like 'Nat
+        King Cole 40 Hits, Volume 1' and was downloaded for it, and 'Hey Jude
+        (2014 Remastered)' was grabbed for 'Yellow Submarine (Remastered
+        2009)'. A discography or box says no album's name and may hold it: its
+        file list tells."""
+        own = ([] if self._discography_info(title)
+               else self._own_words(album, artist))
+        have = titlematch.words(self._GENRE_PREFIX_RE.sub("", title))
+        run = "".join(have)
+        return bool(own) and not any(
+            w in run or any(difflib.SequenceMatcher(None, w, h).ratio() >= 0.8
+                            for h in have) for w in own)
 
     def _names_owned_album(self, artist: str, artist_id, title: str,
                            gap: str) -> str:
@@ -14448,7 +14495,9 @@ class Orchestrator:
         their gap this leaves out 28, each an album the library had complete.
 
         A word of the gap that the other album has not speaks for the gap:
-        'Jagged Little Pill (Broadway Cast)' stays."""
+        'Jagged Little Pill (Broadway Cast)' stays. The artist's name is no
+        such word: 'Candi Staton - His Hands' was grabbed eight times for
+        'Candi / Music Speaks Louder Than Words'."""
         title = self._GENRE_PREFIX_RE.sub("", title)
         have = set(titlematch.words(title))
         for t in self._artist_album_titles(artist_id, complete=True):
@@ -14456,9 +14505,8 @@ class Orchestrator:
             # title of the artist, 0.5 s a release for one with 169 albums.
             if titlematch.album_naming(title, t, artist) != "named":
                 continue
-            own = set(titlematch.words(gap)) - set(titlematch.words(t))
-            if any(w in have and len(w) > 1 and not titlematch.is_decor(w)
-                   and w not in self._TITLE_STOPWORDS for w in own):
+            if have & (set(self._own_words(gap, artist))
+                       - set(titlematch.words(t))):
                 continue
             if titlematch.album_naming(
                     title, t, artist, titlematch.more_specific_albums(
@@ -14498,6 +14546,7 @@ class Orchestrator:
         dropped_junk: List[str] = []
         dropped_video: List[str] = []
         dropped_owned: List[str] = []
+        dropped_other: List[str] = []
         dropped_dead = 0
         scored: List[Dict[str, Any]] = []
         # Short-artist guard, mirroring the artist-level search. Only for names
@@ -14579,8 +14628,12 @@ class Orchestrator:
                 dropped_dead += 1
                 continue
             ratio = self._title_relation(artist, album, title, specific)
-            owned = ratio < 1.0 and self._names_owned_album(
-                artist, artist_id, title, album)
+            if ratio < 1.0 and self._says_no_word_of(album, artist, title):
+                dropped_other.append(title)
+                continue
+            owned = (self._names_owned_album(artist, artist_id, title, album)
+                     if ratio < 1.0 else self._says_the_other_year(
+                         artist_id, rec.get("id"), title))
             if owned:
                 dropped_owned.append(f"{title} [{owned}]")
                 continue
@@ -14603,6 +14656,13 @@ class Orchestrator:
                 artist, album, len(dropped_junk),
                 "; ".join(dropped_junk[:3])
                 + (" ..." if len(dropped_junk) > 3 else ""))
+        if dropped_other:
+            logger.info(
+                "interactive search: %s / %s -- skipped %d release(s) without "
+                "a word of the album's title: %s",
+                artist, album, len(dropped_other),
+                "; ".join(dropped_other[:3])
+                + (" ..." if len(dropped_other) > 3 else ""))
         if dropped_owned:
             logger.info(
                 "interactive search: %s / %s -- skipped %d release(s) named "
@@ -17260,6 +17320,10 @@ class Orchestrator:
                              if len(w) >= 2
                              and w not in self._TITLE_STOPWORDS
                              and w not in artn.split()}
+                # Nor an edition's: 'Hey Jude (2014 Remastered)' is not
+                # 'Yellow Submarine (Remastered 2009)'.
+                alb_ident = {w for w in alb_ident
+                             if not titlematch.is_decor(w)} or alb_ident
                 if alb_ident and not (alb_ident & tident):
                     # An album whose WHOLE name is a bracket -- '(Untitled)',
                     # '[Rammstein]' -- can open the title itself; that group
@@ -17288,9 +17352,11 @@ class Orchestrator:
             single_match = best_ratio >= floor
             if not (is_disco or single_match):
                 continue                      # nothing of value here
-            if not is_disco and best_ratio < 1.0:
-                owned = self._names_owned_album(
-                    artist, artist_id, title, best_match[0])
+            if not is_disco:
+                owned = (self._names_owned_album(
+                             artist, artist_id, title, best_match[0])
+                         if best_ratio < 1.0 else self._says_the_other_year(
+                             artist_id, best_match[2], title))
                 if owned:
                     dropped_owned_a.append(f"{title} [{owned}]")
                     continue
