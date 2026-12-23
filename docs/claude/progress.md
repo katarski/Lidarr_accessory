@@ -2,6 +2,16 @@
 
 Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest first, unchanged. Commit ids are DANIEL's or the scratch clone's as each entry says.
 
+## 2026-12-23 09:38 RULE (Dan): "this should never happen. Lossless takes precedence" -- no import puts a file over a better one (main b651049)
+- **Fault:** a ManualImport deletes the file a track has whatever its quality (Lidarr has no recycle bin). Lidarr's own "Not an upgrade" stays unsaid when it turns a folder down as a whole ("Has unmatched tracks"),
+  and `_folder_fully_owned` then says "would be imported". 08:46 today: 22 MP3s out of a Barry Manilow discography over the 18 FLACs of a complete album (The Greatest Songs of the Seventies). Found by the count
+  after bughunt10's first pass (18 names gone, 1 file fewer). The FLACs are gone for good, no second copy.
+- **Extent** (Lidarr's history): 615 songs in 80 albums since 2026-07-24; today 429 songs in 63 albums are still lossy, 79 lossless again, 107 without a file. List: lab repo `lab/agents/cue-scout311/lossless-lost.tsv`.
+- **Fix:** `lidarr.py _no_worse_over_better()` behind all four ways a ManualImport is sent: rank in the artist's quality profile, file by file; an outage sends nothing; files already in the artist's folder stay with
+  their caller (a right song over a wrong one). `tests/test_keep_better.py`, whole suite 1,069 OK. Live 09:39 as `guard-20261223-keepbetter` (real album 189, 13 FLACs: 13 of 13 MP3s refused, FLACs allowed, nothing sent), undo `dep8.sh d8096a1 guard-20261223-bughunt10` with NOWAIT=1.
+- After every deploy: `tools/lossless_check.py PRE.disk POST.disk` (lists of snap8.sh) must say NOW LOSSY 0.
+- **Open** (cue-scout311): such a folder has to count as owned (else it is tried again each pass); the 63 albums back in lossless by the pipeline's own search (the profile has upgradeAllowed=false, so Lidarr never looks for them itself).
+
 ## 2026-12-23 08:29 OPEN, order 311 (Dan, 08:24): torrents in qBittorrent whose files are gone
 - Dan: "add to cue_pipeline. qbittorrent has torrents where files are deleted. at some ponint track why the torrent is still present"
 - Read only, 08:25-08:29: 5 of 52 torrents are in the state missingFiles, all of category lidarr, finished 12-20 and 12-21: three albums (two editions of one), two discographies.
