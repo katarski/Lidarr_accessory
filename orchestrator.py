@@ -565,6 +565,11 @@ class OrchestratorConfig:
     # Torrents still loading that nothing needs any more (rejected meanwhile,
     # or their album is complete): removed per curator pass; 0 = only said.
     unneeded_loads_max_per_pass: int = 0
+    # Lossless files in the held downloads of songs the library has lossy:
+    # albums that get them per curator pass; 0 = only said.
+    lossless_files_max_per_pass: int = 0
+    # Albums of lossless_wanted.json searched for in lossless per day; 0 = none.
+    lossless_search_per_day: int = 0
     # Albums per audit that get their own songs back from .set_aside; 0 = only
     # said.
     set_aside_return_max_per_pass: int = 0
@@ -7451,7 +7456,8 @@ class Orchestrator:
         return None
 
     def _folder_fully_owned(self, folder: Path, artist_name: str,
-                            audios: List[Path]) -> Tuple[Optional[bool], str]:
+                            audios: List[Path], extras: Optional[list] = None,
+                            ) -> Tuple[Optional[bool], str]:
         """dedup_downloads.folder_fully_owned for this artist: (True, why)
         only when Lidarr rejects EVERY file as "not an upgrade"."""
         from dedup_downloads import folder_fully_owned
@@ -7460,7 +7466,7 @@ class Orchestrator:
         except Exception as exc:  # noqa: BLE001
             return False, "Lidarr could not be asked (%s)" % exc
         return folder_fully_owned(self.lidarr, folder, audios,
-                                  (art or {}).get("id"))
+                                  (art or {}).get("id"), extras)
 
     def _our_torrent_for_folder(self, folder: Path):
         """(torrent, exact) for the torrent of OUR category holding `folder`:
@@ -9735,10 +9741,42 @@ class Orchestrator:
                 stats = existing.get("statistics") or {}
                 have = int(stats.get("trackFileCount") or 0)
                 total = int(stats.get("totalTrackCount") or 0)
-                owned, why = self._folder_fully_owned(folder, artist_name, audios)
+                from dedup_downloads import ONLY_LOSSY
+                extras: List[Path] = []
+                owned, why = self._folder_fully_owned(
+                    folder, artist_name, audios, extras)
                 if owned is None:
                     logger.info("Pre-split: %s -- %s; nothing to decide.",
                                 folder.name, why)
+                    return
+                if owned and extras:
+                    # A bigger edition: importing it can only do harm, and its
+                    # extra songs are judged by their sound with the held
+                    # downloads (_discard_held_copies).
+                    logger.info(
+                        "Pre-split: %s / %s is in the library (%d/%d): %s; no "
+                        "song of its edition: %s -- held, not imported",
+                        artist_name, album_name, have, total, why,
+                        ", ".join(p.name for p in extras[:4]))
+                    self._skip_seen.add(key_path)
+                    self._record(
+                        key_path, outcome="skipped_unmonitored", pre_split=True,
+                        artist=artist_name, album=album_name,
+                        reason="in the library but for %d song(s) of another "
+                               "edition (%s)" % (len(extras), extras[0].name))
+                    return
+                if (not owned and why.endswith(ONLY_LOSSY)
+                        and int(getattr(self.cfg, "lossless_files_max_per_pass", 0) or 0) > 0):
+                    # Lidarr's import deletes the lossy file first; these are
+                    # filed beside it, by the sound (_file_lossless_songs).
+                    logger.info("Pre-split: %s / %s is in the library (%d/%d), "
+                                "but %s -- held, filed song by song",
+                                artist_name, album_name, have, total, why)
+                    self._skip_seen.add(key_path)
+                    self._record(
+                        key_path, outcome="skipped_unmonitored", pre_split=True,
+                        artist=artist_name, album=album_name,
+                        reason="lossless files of songs the library has lossy")
                     return
                 if not owned:
                     logger.info(
@@ -14886,6 +14924,8 @@ class Orchestrator:
             lossless = bool(re.search(
                 r"(?i)flac|alac|\bape\b|wavpack|\bwv\b|dsd|lossless|24 ?bit|hi-?res",
                 f"{qname} {title}"))
+            if rec.get("_lossless_only") and not lossless:
+                continue
             seeders = int(raw.get("seeders") or 0)
             leechers = int(raw.get("leechers") or 0)
             # (b) Refuse non-official material -- compilations / hits packages /
@@ -17068,6 +17108,17 @@ class Orchestrator:
         return bool(names)
 
     @staticmethod
+    def _lossless_verdict(alb: Dict[str, Any], st: Dict[str, Any], thash: str,
+                          verdict: str, info: Dict[str, Any]) -> str:
+        """For lossless_search_pass: an accepted torrent must hold lossless
+        files (its title can say more than it has), and is noted."""
+        if alb.get("_lossless_only") and verdict == "accept":
+            if info.get("is_lossless") is False and info.get("audio_count"):
+                return "unsure:not-lossless"
+            st["grabs"] = (st.get("grabs") or [])[-9:] + [str(thash).lower()]
+        return verdict
+
+    @staticmethod
     def _blocklists(verdict: str) -> bool:
         """An 'unsure:' verdict (songs partly match) drops the torrent but
         does not blocklist the release; every 'reject:' one blocklists it."""
@@ -17261,6 +17312,7 @@ class Orchestrator:
                 qbt, thash, expected, label, album_id=aid)
             if not verdict.startswith("reject:"):
                 self._note_had(st, cand, gap)     # accepted, or unsure
+            verdict = self._lossless_verdict(alb, st, thash, verdict, info)
             if verdict == "accept":
                 started = qbt.ensure_started(thash)
                 logger.info(
@@ -17399,6 +17451,7 @@ class Orchestrator:
                 qbt, thash, expected, label, album_id=aid)
             if not verdict.startswith("reject:"):
                 self._note_had(st, cand, gap)     # accepted, or unsure
+            verdict = self._lossless_verdict(alb, st, thash, verdict, info)
             if verdict == "accept":
                 started = True
                 if qbt is not None:
@@ -19905,7 +19958,7 @@ class Orchestrator:
                             str(al.get("title") or ""),
                             str(self.lidarr.lidarr_to_windows(p)),
                             float(t.get("duration") or 0) / 1000.0,
-                            int(al["id"])))
+                            int(al["id"]), int(t.get("id") or 0)))
             for key, rows in SH.build_wanted_index(self.lidarr, aid).items():
                 index.setdefault(key, []).extend(rows)
                 wanted |= {w.recording_id for w in rows if w.recording_id}
@@ -19956,6 +20009,7 @@ class Orchestrator:
         root = norm(cfg.watch_root) if getattr(cfg, "watch_root", None) else ""
         planned = self._held_assembly_sources()
         done, listens = 0, self._HEARD_PER_PASS
+        filing = [max(0, int(getattr(cfg, "lossless_files_max_per_pass", 0) or 0))]
         for it in sorted(store.list(), key=lambda i: float(i.get("created") or 0)):
             src = norm(it.get("source_path") or "")
             folder = Path(it.get("source_path") or "")
@@ -19970,7 +20024,8 @@ class Orchestrator:
                 continue
             was = it.get("sound") if isinstance(it.get("sound"), dict) else {}
             fresh = (was.get("sig") == sig
-                     and time.time() - float(was.get("at") or 0) < self._HEARD_TTL)
+                     and time.time() - float(was.get("at") or 0) < self._HEARD_TTL
+                     and not (was.get("lossless") and filing[0] > 0))
             if fresh and not was.get("spare"):
                 continue
             if fresh and budget <= 0 and time.time() - float(was.get("said") or 0) < 86400:
@@ -19989,9 +20044,12 @@ class Orchestrator:
                 if heard is None:
                     continue
                 was = {"sig": sig, "at": time.time(), "spare": by_sound.spare(heard),
-                       "why": by_sound.said(heard)}
+                       "why": by_sound.said(heard),
+                       "lossless": sum(bool(h.over) for h in heard)}
                 store.update(it["id"], sound=was)
                 self._note_wrong_record(folder, heard)
+                if was["lossless"]:
+                    self._file_lossless_songs(folder, heard, filing)
                 if not was["spare"]:
                     logger.info("held by sound: %s stays -- %s", folder.name, was["why"])
                     continue
@@ -20005,6 +20063,155 @@ class Orchestrator:
                 done += bool(self._held_discard_row(
                     it, folder, "%s; %.0f MB" % (was["why"], size / 1e6)))
         return done
+
+    def _file_lossless_songs(self, folder: Path, heard: Sequence[Any],
+                             budget: List[int]) -> int:
+        """Songs the library plays from a lossy file get the lossless one of
+        a held download, by the sound the same recording (by_sound, `over`). The
+        owner, 23 Dec 2026: "Lossless takes precedence". How many were filed.
+
+        Nothing is deleted and no file replaced: the FLAC is copied beside the
+        lossy one, under its name, read again and heard again, then linked
+        (_link_songs, which fails when a song would lose its file). Lidarr then
+        has the lossy one for no song, and the audit puts it aside
+        (_prefer_lossless_in_album). Lidarr's own import would delete first.
+        `budget`: [albums left this pass]; 0 = only said."""
+        import by_sound
+        from acoustid_client import raw_fingerprint, same_recording
+        fpcalc = getattr(getattr(self, "acoustid", None), "fpcalc", None) or "fpcalc"
+        by_album: Dict[int, List[Any]] = {}
+        for h in heard:
+            if h.over and h.path.lower().endswith(".flac"):
+                by_album.setdefault(int(h.album_id), []).append(h)
+        filed, at = 0, self.lidarr.windows_to_lidarr
+        for aid, songs in by_album.items():
+            names = "%d song(s) of %r (%s) from %s: %s" % (
+                len(songs), songs[0].what, aid, folder.name,
+                ", ".join(os.path.basename(h.path) for h in songs)[:200])
+            if budget[0] <= 0:
+                logger.info("lossless: would file %s", names)
+                continue
+            gen = self._lidarr_generation()
+            album = self.lidarr.get_album(aid) or {}
+            tracks = self.lidarr.list_tracks_for_album(aid) or []
+            path_of = {f.get("id"): str(f.get("path")) for f in
+                       self.lidarr.list_trackfiles_for_album(aid) or []}
+            artist_id = int(album.get("artistId")
+                            or (album.get("artist") or {}).get("id") or 0)
+            if not artist_id or not tracks or self._lidarr_generation() != gen:
+                continue
+            ready: List[Tuple[Dict[str, Any], Path]] = []
+            for t in tracks:
+                mine = [Path(h.path) for h in songs if h.track_id == t.get("id")
+                        and at(Path(h.over)) == path_of.get(t.get("trackFileId"))]
+                if not mine or self._as_long_as_song(mine[0], t) is False:
+                    continue
+                src = self._best_of(mine, t)
+                old = Path(next(h.over for h in songs if h.track_id == t.get("id")))
+                to = old.with_suffix(".flac")
+                if to.exists():
+                    continue                 # the audit's: it lies there
+                try:
+                    shutil.copyfile(src, to)
+                    good = (to.stat().st_size == src.stat().st_size
+                            and by_sound.media(str(to)) == by_sound.media(str(src))
+                            and same_recording(raw_fingerprint(str(to), fpcalc),
+                                               raw_fingerprint(str(old), fpcalc)))
+                except OSError as exc:
+                    logger.warning("lossless: %s not copied: %s", src.name, exc)
+                    good = False
+                if good:
+                    ready.append((t, to))
+                else:
+                    to.unlink(missing_ok=True)       # our own copy
+            if not ready:
+                continue
+            budget[0] -= 1
+            quality: Dict[str, Any] = {}
+            for d in {p.parent for _t, p in ready}:
+                quality.update({str(c.get("path")): c.get("quality") for c in
+                                self.lidarr.manual_import_candidates(
+                                    at(d), artist_id=artist_id, force=True) or []})
+            ready = [(t, p) for t, p in ready if (
+                (quality.get(at(p)) or {}).get("quality") or {}).get("id")]
+            logger.info("lossless: filing %s", names)
+            if ready and self._link_songs(artist_id, album, tracks, ready,
+                                          quality, what="lossless"):
+                filed += len(ready)
+        return filed
+
+    # -- albums whose lossless files were replaced by lossy ones --------------
+
+    def _lossless_wanted_file(self) -> Optional[Path]:
+        path = getattr(self.cfg, "interactive_search_state_file", None)
+        return Path(path).with_name("lossless_wanted.json") if path else None
+
+    def _lossless_wanted(self) -> Dict[str, Any]:
+        path = self._lossless_wanted_file()
+        try:
+            got = json.loads(path.read_text(encoding="utf-8")) if path else {}
+        except FileNotFoundError:
+            return {}
+        return got if isinstance(got, dict) else {}
+
+    def lossless_grabs(self) -> set:
+        """The torrents fetched by lossless_search_pass: the deselect leaves
+        them whole although the library has their album."""
+        return {h for v in self._lossless_wanted().values() for h in v.get("grabs") or ()}
+
+    def lossless_search_pass(self, qbt=None, stop=None) -> int:
+        """Search for lossless releases of the albums in lossless_wanted.json,
+        at most `lossless_search_per_day` in 24 hours, each again after two
+        weeks. How many releases were accepted.
+
+        The file is {album id: {"tracks": [track ids]}}: 416 songs of 62
+        albums whose lossless file an import had replaced by a lossy one until
+        23 Dec 2026. Lidarr never looks for them, as the owner's quality profile
+        allows no upgrades, and that stays so. A song that plays a lossless
+        file again leaves the list. What is fetched goes to the held downloads
+        and is filed from there by its sound (_file_lossless_songs)."""
+        per_day = max(0, int(getattr(self.cfg, "lossless_search_per_day", 0) or 0))
+        wanted, now, accepted = (self._lossless_wanted() if per_day else {}), time.time(), 0
+        left = per_day - sum(now - float(v.get("tried") or 0) < 86400
+                             for v in wanted.values())
+
+        def save() -> None:
+            path = self._lossless_wanted_file()
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(wanted, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, path)
+
+        for key, st in sorted(wanted.items(),
+                              key=lambda x: float(x[1].get("tried") or 0)):
+            if left <= 0 or (stop is not None and stop.is_set()):
+                break
+            if st.get("done") or now - float(st.get("tried") or 0) < 14 * 86400:
+                continue
+            gen = self._lidarr_generation()
+            alb = self.lidarr.get_album(int(key)) or {}
+            of = {t.get("id"): int(t.get("trackFileId") or 0) for t in
+                  self.lidarr.list_tracks_for_album(int(key)) or []}
+            media = self.lidarr.trackfile_media([i for i in of.values() if i])
+            if not alb or not of or not media or self._lidarr_generation() != gen:
+                continue                     # it could not be told
+            lossy = [t for t in st.get("tracks") or [] if of.get(t) and not str(
+                media.get(of[t], (0, "flac"))[1]).lower().startswith(
+                self._LOSSLESS_QUALITY_PREFIXES)]
+            if not lossy:
+                st["done"] = now
+                logger.info("lossless search: %r (%s) has its songs in lossless "
+                            "again", alb.get("title"), key)
+                save()
+                continue
+            logger.info("lossless search: %r (%s), %d song(s) lossy",
+                        alb.get("title"), key, len(lossy))
+            res = self._isearch_one_album(
+                dict(alb, _lossless_only=True), st, qbt)
+            if res is None:
+                break                        # Lidarr failed: not an attempt
+            st["tried"], left, accepted = now, left - 1, accepted + bool(res)
+            save()
+        return accepted
 
     def _drop_unneeded_loads(self, budget: int = 0) -> int:
         """Torrents of ours that are still loading and that nothing needs:
@@ -21449,6 +21656,10 @@ class Orchestrator:
          "How many unwanted held downloads may be deleted per curator pass, oldest first."),
         ("lidarr.held_sound_discard_max_per_pass", "lidarr", "held_sound_discard_max_per_pass", "Delete copies told by their sound: max / pass", "int", 0,
          "Held downloads whose every song the library plays already, by the fingerprint and the length, whatever the folder is called: each file is a copy (as good or worse) or a live take, remix or edit nothing wants, and none is a song Lidarr misses, a better file, or unknown. 0 = delete nothing, only say 'would remove' in the log."),
+        ("lidarr.lossless_files_max_per_pass", "lidarr", "lossless_files_max_per_pass", "File lossless songs over lossy ones: max albums / pass", "int", 0,
+         "A held download with the same recording in lossless as the library has lossy (by the fingerprint and the length): copied beside it, checked, linked in Lidarr; the lossy one is only put aside after that. 0 = only say so in the log."),
+        ("lidarr.lossless_search_per_day", "lidarr", "lossless_search_per_day", "Search lost lossless albums: per day", "int", 0,
+         "Albums of lossless_wanted.json (songs whose lossless file a lossy one had replaced) searched for per day, lossless releases only. 0 = off."),
         ("lidarr.unneeded_loads_max_per_pass", "lidarr", "unneeded_loads_max_per_pass", "Remove loading torrents nothing needs: max / pass", "int", 0,
          "Torrents still loading whose release was rejected since, or whose album is complete by now, removed with their data in one pass. 0 = only say so in the log."),
         ("lidarr.set_aside_return_max_per_pass", "lidarr", "set_aside_return_max_per_pass", "Bring an album's own songs back from .set_aside: max / pass", "int", 0,
@@ -21698,6 +21909,8 @@ class Orchestrator:
             "lidarr.held_auto_discard_library_max_per_pass",
             "lidarr.held_sound_discard_max_per_pass",
             "lidarr.unneeded_loads_max_per_pass",
+            "lidarr.lossless_files_max_per_pass",
+            "lidarr.lossless_search_per_day",
             "lidarr.set_aside_return_max_per_pass",
             "lidarr.assembly_interval_seconds",
             "lidarr.assembly_max_albums_per_pass",

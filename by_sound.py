@@ -16,7 +16,8 @@ Each file is one of:
   other    a known recording the library has not and nothing wants
   unknown  nobody can say what it is
 A folder is spare only when every file is a copy or a version, and at least one
-is a copy. One better, wanted, other or unknown file keeps all of it.
+is a copy. One better, wanted, other or unknown file keeps all of it, and so
+does a lossless version: a clean-up never takes the only lossless one.
 """
 from __future__ import annotations
 
@@ -49,6 +50,7 @@ class Song:
     path: str
     seconds: float                      # Lidarr's length, of the song
     album_id: int = 0
+    track_id: int = 0
 
 
 @dataclass(frozen=True)
@@ -57,6 +59,11 @@ class Heard:
     kind: str
     what: str = ""                      # the album it is on, or what it is
     album_id: int = 0                   # that album's id, of a copy or better
+    lossless: bool = False
+    # Of a "better" one that is lossless while the library's file is not: the
+    # song's track in Lidarr, and that file.
+    track_id: int = 0
+    over: str = ""
 
 
 def version_words(*titles: Any) -> Set[str]:
@@ -131,8 +138,11 @@ def judge(
             theirs = measure(s.path)
             if (theirs and abs(theirs[0] - mine[0]) <= SAME_LENGTH
                     and same_recording(sound, fingerprint(s.path))):
-                out.append(Heard(f.path, "better" if is_better(mine, theirs)
-                                 else "copy", s.album, s.album_id))
+                kind = "better" if is_better(mine, theirs) else "copy"
+                first = kind == "better" and mine[1] and not theirs[1]
+                out.append(Heard(f.path, kind, s.album, s.album_id, mine[1],
+                                 s.track_id if first else 0,
+                                 s.path if first else ""))
                 break
         else:
             title = str(got.get("title") or "")
@@ -141,14 +151,16 @@ def judge(
             else:
                 out.append(Heard(
                     f.path, "version" if version_words(f.title, title)
-                    else "other", title))
+                    else "other", title, lossless=mine[1]))
     return out
 
 
 def spare(heard: Sequence[Heard]) -> bool:
     """Whether nothing in the folder is of use (see the module's head)."""
     kinds = Counter(h.kind for h in heard)
-    return bool(kinds["copy"]) and set(kinds) <= {"copy", "version"}
+    # The only lossless one of a take is not given up, wanted or not.
+    return (bool(kinds["copy"]) and set(kinds) <= {"copy", "version"}
+            and not any(h.kind == "version" and h.lossless for h in heard))
 
 
 def another_record(heard: Sequence[Heard], album_id: int) -> bool:

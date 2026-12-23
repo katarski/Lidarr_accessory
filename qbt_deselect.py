@@ -578,7 +578,7 @@ def process_torrent(
     files: Optional[List[Dict[str, Any]]] = None,
     llm=None, deselect_video: bool = True, reap_useless: bool = False,
     assembly_keep: Optional[set] = None, out: Optional[dict] = None,
-    deselect_images: bool = True,
+    deselect_images: bool = True, keep_hashes: Optional[set] = None,
 ) -> tuple:
     """Plan + (optionally) deselect one torrent. Returns (deselected, kept).
     `out`, when given, receives "deferred": how many albums wait for the LLM
@@ -593,7 +593,10 @@ def process_torrent(
     video_idx = _video_file_indices(files) if deselect_video else []
     # No pictures (the owner): independent of the album plan, like video.
     picture_idx = _picture_file_indices(files) if deselect_images else []
-    plan = plan_torrent(lidarr, tname, files, forced_artist, llm=llm)
+    # `keep_hashes`: fetched to put lossless files where the library has lossy
+    # ones; that it has the album is no reason to drop them.
+    plan = ([] if str(thash or "").lower() in (keep_hashes or ())
+            else plan_torrent(lidarr, tname, files, forced_artist, llm=llm))
     if out is not None:
         out["deferred"] = sum(1 for a in plan if a.get("deferred"))
     if not plan and not video_idx and not picture_idx:
@@ -737,6 +740,7 @@ def auto_deselect_pass(
     progress_every: int = 10,
     start_added_stopped: bool = True,
     deselect_images: bool = True,
+    keep_hashes: Optional[set] = None,
 ) -> int:
     """
     One scheduled pass for the pipeline: for each INCOMPLETE music torrent,
@@ -830,7 +834,7 @@ def auto_deselect_pass(
                 qbt, lidarr, t, apply=True, emit=emit, files=files, llm=llm,
                 deselect_video=deselect_video, reap_useless=reap_useless,
                 assembly_keep=assembly_keep, out=info,
-                deselect_images=deselect_images,
+                deselect_images=deselect_images, keep_hashes=keep_hashes,
             )
             seen.add(h)
             if planned is not None:

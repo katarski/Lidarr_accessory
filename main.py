@@ -139,6 +139,8 @@ def apply_env_overrides(cfg: Dict[str, Any]) -> Dict[str, Any]:
     put("lidarr", "held_auto_discard_max_per_pass", "HELD_AUTO_DISCARD_MAX", int)
     put("lidarr", "held_sound_discard_max_per_pass", "HELD_SOUND_DISCARD_MAX", int)
     put("lidarr", "unneeded_loads_max_per_pass", "UNNEEDED_LOADS_MAX", int)
+    put("lidarr", "lossless_files_max_per_pass", "LOSSLESS_FILES_MAX", int)
+    put("lidarr", "lossless_search_per_day", "LOSSLESS_SEARCH_PER_DAY", int)
     put("lidarr", "set_aside_return_max_per_pass", "SET_ASIDE_RETURN_MAX", int)
     put("lidarr", "held_auto_discard_library_max_per_pass", "HELD_AUTO_DISCARD_LIBRARY_MAX", int)
     put("lidarr", "tag_identify_pre_split", "TAG_IDENTIFY_PRE_SPLIT", _as_bool)
@@ -789,6 +791,7 @@ def interactive_search_loop(
                                "this pass; grabs can't be content-verified")
                 qbt = None
             orch.interactive_search_pass(qbt, stop=stop)
+            orch.lossless_search_pass(qbt, stop=stop)
         except Exception as exc:  # noqa: BLE001
             logger.exception("interactive search thread: %s", exc)
         delay = cadence
@@ -915,7 +918,7 @@ def qbt_auto_deselect_loop(
     cue_seen: "Optional[set]" = None,
     handadded_path: Optional[Path] = None,
     grab_targets_path: Optional[Path] = None,
-    held_adder=None, worked_on=None, on_release=None,
+    held_adder=None, worked_on=None, on_release=None, lossless_grabs=None,
 ) -> None:
     """
     Poll qBittorrent on a schedule. Two jobs per pass:
@@ -1118,6 +1121,9 @@ def qbt_auto_deselect_loop(
                                                          planned=planned_deselect,
                                                          recheck_seconds=redeselect_recheck,
                                                          assembly_keep=asm_keep,
+                                                         keep_hashes=(lossless_grabs()
+                                                                      if lossless_grabs
+                                                                      else None),
                                                          # Checkpoint mid-walk: a full pass
                                                          # takes the better part of an hour,
                                                          # so end-of-pass-only saving lost
@@ -1692,6 +1698,10 @@ def main() -> int:
             lidarr_cfg.get("held_auto_discard_unwanted", True)),
         held_sound_discard_max_per_pass=int(
             lidarr_cfg.get("held_sound_discard_max_per_pass", 0) or 0),
+        lossless_files_max_per_pass=int(
+            lidarr_cfg.get("lossless_files_max_per_pass", 0) or 0),
+        lossless_search_per_day=int(
+            lidarr_cfg.get("lossless_search_per_day", 0) or 0),
         unneeded_loads_max_per_pass=int(
             lidarr_cfg.get("unneeded_loads_max_per_pass", 0) or 0),
         set_aside_return_max_per_pass=int(
@@ -2355,6 +2365,7 @@ def main() -> int:
                     "held_adder": ((lambda folder, why="": orch._hold_leftovers(
                         Path(folder), why)) if orch.held is not None else None),
                     "worked_on": orch.worked_on,
+                    "lossless_grabs": orch.lossless_grabs,
                     "on_release": orch.keep_grab_folder,
                 },
                 daemon=True,

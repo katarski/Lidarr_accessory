@@ -436,5 +436,125 @@ class Unneeded(Base):
                           C.set_aside_return_max_per_pass), (0, 0))
 
 
+class Lossless(Base):
+    """"Lossless takes precedence" (the owner, 23 Dec 2026)."""
+
+    def setUp(self):
+        super().setUp()
+        self.o.cfg.lossless_files_max_per_pass = 1
+        self.o._release_memory = lambda: ReleaseMemory(None)
+        self.mp3 = self._file("02 - Confession.mp3", 180, "c", "Confession",
+                              on=self._of(11, 2), album=1)
+        self.down = self.root.parent / "downloads"
+        self.new = self._file("CD1 02.flac", 180, "c", "Confession", self.down, known=False)
+        m = mock.patch.object(by_sound, "media", lambda p: (
+            secs_of(p), p.endswith(".flac"), 16, 2, 320))
+        m.start()
+        self.addCleanup(m.stop)
+
+    def _heard(self, **k):
+        return [by_sound.Heard(**{**dict(
+            path=str(self.new), kind="better", what="Outland", album_id=1,
+            lossless=True, track_id=2, over=str(self.mp3)), **k})]
+
+    def _file_it(self, budget=1, **k):
+        return self.o._file_lossless_songs(self.down, self._heard(**k), [budget])
+
+    def test_judge_names_the_song_and_the_lossy_file(self):
+        import song_harvest as SH
+        song = by_sound.Song("Confession", "c", "Outland", str(self.mp3), 180, 1, 2)
+        for path, over in ((self.new, str(self.mp3)), (self.mp3, "")):
+            got = by_sound.judge([SH.SourceFile(str(path), "Confession")], [song], set(),
+                                 set(), self.o.acoustid.identify_file,
+                                 lambda p: Path(p).read_text().split("|")[1:2],
+                                 by_sound.media)[0]
+            self.assertEqual((got.over, got.track_id), (over, 2 if over else 0))
+
+    def test_it_is_filed_beside_and_nothing_goes(self):
+        self.assertEqual(self._file_it(), 1)
+        self.assertEqual(self.li.of("Confession"), "Outland (1991)/02 - Confession.flac")
+        self.assertTrue(self.mp3.exists() and self.new.exists())
+        self.assertFalse(self.li.sent[0][0]["replaceExistingFiles"])
+
+    def test_it_is_only_said_without_a_budget(self):
+        with self.assertLogs("orchestrator", "INFO") as log:
+            self.assertEqual(self._file_it(0), 0)
+        self.assertIn("would file 1 song(s) of 'Outland'", log.output[0])
+        self.assertEqual(self.li.sent, [])
+
+    def test_a_copy_that_does_not_read_or_sound_the_same_is_taken_away(self):
+        def torn(a, b):
+            Path(b).write_text("180|x|")
+        with mock.patch("shutil.copyfile", torn):
+            self.assertEqual(self._file_it(), 0)
+        self.assertFalse(self.mp3.with_suffix(".flac").exists())
+        self.assertEqual(self.li.sent, [])
+
+    def test_a_file_that_is_there_or_a_song_that_changed_is_left(self):
+        there = self.mp3.with_suffix(".flac")
+        there.write_text("1|z|z")
+        self.assertEqual(self._file_it(), 0)
+        self.assertEqual(there.read_text(), "1|z|z")
+        there.unlink()
+        self._of(11, 2)["trackFileId"] = 0           # it plays another by now
+        self.assertEqual(self._file_it(), 0)
+
+    def test_the_only_lossless_take_keeps_the_folder(self):
+        H = by_sound.Heard
+        self.assertTrue(by_sound.spare([H("1", "copy"), H("2", "version")]))
+        self.assertFalse(by_sound.spare([H("1", "copy"), H("2", "version", lossless=True)]))
+
+    def _search(self, wanted, per_day=2, **k):
+        o, self.asked = self.o, []
+        o.cfg.interactive_search_state_file = self.root.parent / "interactive_search.json"
+        o.cfg.lossless_search_per_day = per_day
+        f = o._lossless_wanted_file()
+        f.write_text(__import__("json").dumps(wanted))
+        self.li.trackfile_media = lambda ids: {
+            i: (2, "FLAC" if self.li.files[i]["path"].endswith("flac") else "MP3-320")
+            for i in ids}
+        o._isearch_one_album = lambda alb, st, q: (
+            self.asked.append((alb["id"], alb["_lossless_only"])) or True)
+        n = o.lossless_search_pass(None)
+        return n, o._lossless_wanted()
+
+    def test_the_lost_albums_are_searched_a_few_a_day(self):
+        n, w = self._search({"1": {"tracks": [2]}})
+        self.assertEqual((n, self.asked), (1, [(1, True)]))
+        self.assertEqual(self._search(w)[0], 0)                      # not again so soon
+        self.assertEqual(self._search({"1": {"tracks": [2]}}, 0)[0], 0)
+        day = {"tried": time.time() - 60}
+        self.assertEqual(self._search({"1": {"tracks": [2]}, "8": day, "9": day})[0], 0)
+
+    def test_a_song_that_is_lossless_again_is_done(self):
+        self._file_it()
+        n, w = self._search({"1": {"tracks": [2]}})
+        self.assertEqual((n, self.asked), (0, []))
+        self.assertTrue(w["1"]["done"])
+
+    def test_only_a_lossless_torrent_is_accepted_and_the_deselect_told(self):
+        st, v = {}, Orchestrator._lossless_verdict
+        lossy, flac = ({"is_lossless": x, "audio_count": 9} for x in (False, True))
+        self.assertEqual(v({}, st, "AB", "accept", lossy), "accept")
+        self.assertEqual(v({"_lossless_only": 1}, st, "AB", "accept", lossy),
+                         "unsure:not-lossless")
+        self.assertEqual(v({"_lossless_only": 1}, st, "AB", "accept", flac), "accept")
+        self.assertEqual(st, {"grabs": ["ab"]})
+        self._search({"1": st}, 0)
+        self.assertEqual(self.o.lossless_grabs(), {"ab"})
+
+    def test_the_deselect_leaves_it_whole(self):
+        import qbt_deselect as QD
+        files = [{"index": 0, "name": "A/01.flac", "size": 9, "priority": 1}]
+        plan = [{"artist": "A", "album": "A", "files": files, "size": 9, "have": True,
+                 "owned": True, "have_count": 1, "total": 1}]
+        with mock.patch.object(QD, "plan_torrent", return_value=plan):
+            for keep, n in ((None, 1), ({"ab"}, 0)):
+                q = mock.Mock()
+                self.assertEqual(QD.process_torrent(
+                    q, None, {"hash": "AB", "name": "A"}, files=files, apply=False,
+                    emit=lambda _m: None, keep_hashes=keep)[0], n)
+
+
 if __name__ == "__main__":
     unittest.main()
