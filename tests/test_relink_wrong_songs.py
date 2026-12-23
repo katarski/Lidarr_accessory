@@ -4,6 +4,7 @@ Avril Lavigne's 'Cannonball' (139 s) played 'Complicated' (247 s) with the right
 file in the same folder; 291 songs in 58 folders on 22 Dec 2026. Lidarr is
 modelled as its source reads (3.1.6): a file below the artist's own folder is
 linked where it is, one from anywhere else DELETES the file the track has."""
+import json
 import os
 import sys
 import tempfile
@@ -464,6 +465,54 @@ class Relink(unittest.TestCase):
                                 lambda: now + days * 86400):
                     self._audit()
                 self.assertEqual(len(read), want, days)
+
+    def _second_crosswise(self):
+        """A second album whose two songs play one another."""
+        self._crosswise(other=False)
+        d = self.root / "Avril" / "Two (2023)"
+        self.albums.append(self._album(2, "Two"))
+        self.tracks[2] = [self._track(21, "Avalanche", 200), self._track(22, "Encore", 300)]
+        for t, u in ((21, 1), (22, 0)):
+            u = self.tracks[2][u]
+            p = self._file("0%d - Song" % t, u["duration"] // 1000, folder=d)
+            self._link(t, self._sounds(p, u["title"], u["foreignRecordingId"]), 2)
+
+    def test_what_acoustid_did_not_answer_is_asked_again(self):
+        """Down for an evening: not one album a look at which is good for two
+        months, and one try a pass, each takes it a minute a song."""
+        self._second_crosswise()
+        real, sounds = self._orch, self.sounds
+        who = SimpleNamespace(enabled=True, unanswered=0)
+
+        def silent(p):
+            self.asked.append(Path(p).parent.name)
+            who.unanswered += 1
+        for down, days, albums, sent in (
+                (True, 0, ["Sux (2022)"], 0), (True, 0, ["Two (2023)"], 0),
+                (True, 6, [], 0), (False, 8, None, 2)):
+            def orch(**cfg):
+                o = real(**cfg)
+                if down:
+                    who.identify_file = silent
+                    o.acoustid = who
+                return o
+            self._orch, self.asked, now = orch, [], time.time()
+            with mock.patch("orchestrator.time.time", lambda: now + days * 86400):
+                self._audit()
+            if albums is not None:
+                self.assertEqual(sorted(set(self.asked)), albums, days)
+            self.assertEqual(len(self.sent), sent, days)
+
+    def test_without_acoustid_it_is_looked_at_again_in_a_week(self):
+        self._second_crosswise()
+        self.acoustid_on = False
+        self._audit()
+        seen = json.loads(self.report.with_suffix(".seen.json").read_text())
+        self.assertEqual(len([k for k in seen if k.startswith("relink:")]), 2)
+        self.acoustid_on, now = True, time.time()
+        with mock.patch("orchestrator.time.time", lambda: now + 8 * 86400):
+            self._audit()
+        self.assertEqual(len(self.sent), 2)
 
     def test_a_song_whose_own_file_is_missing_goes_on_with_a_wrong_one(self):
         """2's own is not there (1 plays something else). 3 gets what 2 plays,

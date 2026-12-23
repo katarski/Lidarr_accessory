@@ -117,6 +117,19 @@ class AcoustIdKeepsTheIds(unittest.TestCase):
             {"score": 0.9, "recordings": [{"id": "r1", "title": "New"}]}]}))
         self.assertEqual(fresh.identify_file(f.name)["recording_ids"], ["r1"])
 
+    def test_no_answer_is_told_from_not_known(self):
+        import tempfile
+        with tempfile.NamedTemporaryFile(delete=False) as f:
+            f.write(b"x")
+        self.addCleanup(os.unlink, f.name)
+        for says, fp, n in ((("error", None), (1, "x"), 1),
+                            (("ok", {"results": []}), (1, "x"), 0),
+                            (("error", None), None, 0)):      # no sound to ask by
+            c = self._client(f.name, lambda d, x, says=says: says)
+            c._cache, c._fingerprint = {}, lambda p, fp=fp: fp
+            self.assertIsNone(c.identify_file(f.name))
+            self.assertEqual(c.unanswered, n, (says, fp))
+
     def test_best_names_the_song_most_recordings_name(self):
         best = AC.AcoustIDClient._best({"results": [{"score": 0.99, "recordings": [
             {"id": "a", "title": "My Happiness"},

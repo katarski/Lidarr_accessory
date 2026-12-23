@@ -8226,6 +8226,13 @@ class Orchestrator:
             p.suffix.lower() not in self._LOSSLESS_EXTS,
             abs((self._audio_duration_seconds(p) or 0) - want), str(p)))
 
+    def _acoustid_silent(self) -> Optional[int]:
+        """How often AcoustID gave no answer so far; None: it is off."""
+        who = getattr(self, "acoustid", None)
+        if not getattr(who, "enabled", False):
+            return None
+        return int(getattr(who, "unanswered", 0))
+
     def _heard(self, path: Path) -> Optional[Dict[str, Any]]:
         """What AcoustID says the file is; None when it does not know it well
         (the measure of song_harvest.acoustid_verify) or cannot be asked."""
@@ -8311,6 +8318,7 @@ class Orchestrator:
         sent = list(prev[4])
         album_id = int(album_rec["id"])
         gen = self._lidarr_generation()
+        silent = self._acoustid_silent()
         nothing = now + [time.time() + (0 if looks is None else
                                         self._LOOK_AGAIN_AFTER),
                          "nothing to re-link", sent]
@@ -8393,6 +8401,10 @@ class Orchestrator:
             lost = {filed[int(t["trackFileId"])] for t in short}
             found = [x for x in found if x[2] not in lost]
         if not found:
+            if silent is None or self._acoustid_silent() != silent:
+                nothing[2] = time.time()     # not told: for the week only
+                if looks is not None and silent is not None:
+                    looks[0] = 0             # nor would it tell of the next one
             seen[key] = nothing
             return ""
         if self.lidarr.import_open(album_id, artist_id):

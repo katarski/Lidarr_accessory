@@ -452,8 +452,10 @@ be known as the song's own recording. One that another song has goes to its song
 only when that other song gets a file in the same import: its own, or when that is
 not in the folder one that is left over (it plays another song before and after).
 Albums without a spare file are looked into too, 300 a pass. Without AcoustID such
-songs stay as they are. No file is moved or deleted; Lidarr rewrites the linked file's tags, as
-it does for every file it links. Songs that play a file in an old
+songs stay as they are. No song's file is moved or deleted; Lidarr rewrites the linked
+file's tags, as it does for every file it links, and drops its own `.xml` beside a file it
+takes from another song until its next scan. AcoustID down: such an album is asked again
+after a week. Songs that play a file in an old
 `_superseded_by_lossless` folder get their lossless one the same way.
 
 **A cue splits over and over.** It shouldn't — `cue_seen.json` records each
