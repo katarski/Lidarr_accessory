@@ -8400,9 +8400,14 @@ class Orchestrator:
                            - go - {p for _, p in others}, key=str)
             if len(spare) >= len(short):
                 # The nearest in length: B.B. King's 'My Own Fault, Darling'
-                # is 9 s longer than MusicBrainz has it, and among them.
-                for _, _, t, p in sorted((
-                        abs((self._audio_duration_seconds(p) or 0)
+                # is 9 s longer than MusicBrainz has it, and among them. But
+                # another song of its very length last: nothing would show any
+                # more that it is wrong (21 of 105 songs, 23 Dec 2026).
+                def hides(p: Path, t: Dict[str, Any]) -> bool:
+                    return bool(self._as_long_as_song(p, t)
+                                and self._is_another_song(p, t))
+                for _, _, _, t, p in sorted((
+                        hides(p, t), abs((self._audio_duration_seconds(p) or 0)
                             - float(t.get("duration") or 0) / 1000.0), n, t, p)
                         for n, (t, p) in enumerate(
                             (t, p) for t in short for p in spare)):

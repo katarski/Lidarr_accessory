@@ -547,6 +547,23 @@ class Relink(unittest.TestCase):
         self.assertEqual([self._of(n, 2)[16:-5] for n in (21, 22, 23, 24)],
                          ["04 - Train", "01 - Doctor", "02 - My Fault", "03 - Catfish"])
 
+    def test_another_song_of_the_same_length_is_left_over_last(self):
+        """2 gives its file away, two are left over: one 40 s longer than 2 and
+        one just as long. That one may be 2's own under another recording; if
+        it is another song nothing would show any more that 2 is wrong."""
+        for heard, want in (("Bois Lie", "as long"), ("Avalanche", "longer")):
+            with self.subTest(heard):
+                self.setUp()
+                self._crosswise(other=False)
+                self.tracks[1].append(self._track(4, "Dare to Love Me", 250))
+                own = self._sounds(self._file("15 - Kiss Me", 250), "Dare to Love Me", "rec-4")
+                longer = self._sounds(self._file("16 - Encore", 203), "Encore", "rec-7")
+                self._link(4, longer)
+                one = self._sounds(self.dir / self.names[2], heard, "rec-6")   # what 1 plays
+                self._audit()
+                self.assertEqual((self._of(4), self._of(1)), (own.name, self.names[1]))
+                self.assertEqual(self._of(2), {"as long": one, "longer": longer}[want].name)
+
     def test_nothing_is_passed_on_that_may_not_be_linked(self):
         """Without a file left over that may go to 2, 3 cannot have 2's."""
         for how in ("quality unknown", "in another artist's folder", "two songs' file"):
