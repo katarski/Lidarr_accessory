@@ -1590,6 +1590,70 @@ class LidarrClient:
                 return None
         return [f for f in files if _key(f) not in refused]
 
+    def _no_worse_over_better(
+        self, files: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """Drop the files that would take the place of a better one.
+
+        A ManualImport does not ask whether a file is an upgrade: the file a
+        track has is deleted, for good without a recycle bin. Lidarr's own
+        "Not an upgrade" stays unsaid when it turns the folder down as a whole
+        ("Has unmatched tracks"), and those folders are imported anyway. On
+        23 Dec 2026 an MP3 folder of 22 songs replaced the 18 FLACs of a
+        complete album that way (Barry Manilow, The Greatest Songs of the
+        Seventies).
+
+        Better = higher in the artist's quality profile, Lidarr's own order.
+        A file that lies in the artist's folder already is left to its caller:
+        there a right song may take the place of a wrong one. An album Lidarr
+        cannot be asked about sends nothing."""
+        by_album: Dict[int, List[Dict[str, Any]]] = {}
+        for f in files:
+            try:
+                by_album.setdefault(int(f.get("albumId")), []).append(f)
+            except (TypeError, ValueError):
+                continue
+        refused: List[int] = []
+        for album_id, group in by_album.items():
+            gen = getattr(self, "failure_generation", 0)
+            album = self.get_album(album_id) or {}
+            artist = album.get("artist") or {}
+            home = str(artist.get("path") or "").rstrip("/") + "/"
+            coming = [f for f in group if home == "/"
+                      or not str(f.get("path") or "").startswith(home)]
+            held = {t.get("id"): t.get("trackFileId")
+                    for t in self.list_tracks_for_album(album_id) or []
+                    if t.get("trackFileId")}
+            ids = {held[t] for f in coming for t in f.get("trackIds") or []
+                   if t in held}
+            have = self.trackfile_qualities(ids)
+            rank = (self.quality_profile_index(artist.get("qualityProfileId"))
+                    if ids else {})
+            if (getattr(self, "failure_generation", 0) != gen
+                    or (ids and not (rank and ids <= set(have)))):
+                logger.warning(
+                    "ManualImport: not sending %d file(s) for album %s -- "
+                    "Lidarr did not say what the library holds",
+                    len(group), album_id)
+                refused += map(id, group)
+                continue
+            worse = []
+            for f in coming:
+                q = ((f.get("quality") or {}).get("quality") or {}).get("id")
+                # A quality the profile does not know is no better than any.
+                if any(rank.get(q, -1) < rank.get(have[held[t]], -1)
+                       for t in f.get("trackIds") or [] if t in held):
+                    worse.append(f)
+            if worse:
+                logger.warning(
+                    "ManualImport: not sending %d of %d file(s) for album %r "
+                    "(%s) -- the library holds the song in a better quality, "
+                    "e.g. %s", len(worse), len(group), album.get("title"),
+                    album_id, str(worse[0].get("path")).rsplit("/", 1)[-1])
+                refused += map(id, worse)
+        gone = set(refused)
+        return [f for f in files if id(f) not in gone]
+
     def manual_import_positional(
         self,
         candidates: List[Dict[str, Any]],
@@ -1653,7 +1717,8 @@ class LidarrClient:
                 "additionalFile": False,
                 "replaceExistingFiles": False,
             })
-        files = self._no_orphaning_switch(files)
+        files = self._no_worse_over_better(
+            self._no_orphaning_switch(files))
         if not files:
             logger.warning("manual_import_positional: no usable file/track pairs")
             return None
@@ -1697,7 +1762,8 @@ class LidarrClient:
         """
         payload = [f for f in (files or [])
                    if f.get("path") and f.get("albumId") and f.get("trackIds")]
-        payload = self._no_orphaning_switch(payload)
+        payload = self._no_worse_over_better(
+            self._no_orphaning_switch(payload))
         if not payload:
             logger.warning("manual_import_apply_files: nothing importable")
             return None
@@ -1766,7 +1832,8 @@ class LidarrClient:
                 "additionalFile": False,
                 "replaceExistingFiles": False,
             })
-        files = self._no_orphaning_switch(files)
+        files = self._no_worse_over_better(
+            self._no_orphaning_switch(files))
         if not files:
             logger.warning("ManualImport: no items have the fields Lidarr requires")
             return None
@@ -2365,7 +2432,8 @@ class LidarrClient:
             files.extend(grp["files"])
             if grp["title"] and grp["title"] not in titles:
                 titles.append(grp["title"])
-        files = self._no_orphaning_switch(files)
+        files = self._no_worse_over_better(
+            self._no_orphaning_switch(files))
         if not files:
             return (None, 0, [])
         payload = {
