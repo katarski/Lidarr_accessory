@@ -108,6 +108,7 @@ Each runs on its own schedule; all are individually switchable.
 | **Interactive search** | Grabs releases for monitored albums that are still missing. |
 | **qBittorrent deselect** | Trims discography torrents down to what you don't own. |
 | **Lifecycle / reapers** | Removes fully-imported torrents, dead grabs, stalled downloads. |
+| **Lossless search** | Looks for lossless releases of albums that had lost their lossless files. Off by default. |
 | **Song harvest** | Pulls individual missing songs out of compilations already on disk. |
 | **Album assembly** | Builds a missing album from songs scattered across other releases. |
 | **External audit** | Compares Lidarr against MusicBrainz for albums it has no record of. |
@@ -187,6 +188,15 @@ of this before it is grabbed:
 - **A release named after an album you have complete is passed over** when it does
   not name the gap: the 25th anniversary edition of *Jagged Little Pill* is not
   its cast recording, however alike the titles are.
+- **A release that gives another year, or no word of the album's title, is
+  another record**: the 1996 *Da Bomb* is not the one of 2011.
+- **A wrong record is not taken twice.** When every file of a download is, by its
+  sound, something else than the album it was fetched for, that release is never
+  taken for that album again (for its own album it may be). One torrent of the
+  1995 *Jagged Little Pill* had been fetched 38 times for the cast recording.
+- **What lies in the album's folder is not fetched.** A missing song whose own
+  recording is there, only linked to an edition Lidarr does not follow or to
+  nothing, is linked by the audit and left out of the search.
 - **A discography must be the artist's own**, judged on its first credit — a
   guest appearance is not a discography.
 - **Dead swarms are rejected.** No file list inside the metadata wait means no
@@ -263,6 +273,29 @@ These are load-bearing. Most exist because something went wrong once.
   caller can reintroduce it. It once reached 71 levels deep, with ~1.9k
   character paths, and made a Jellyfin validation worker spin a core for 13h.
 - **A lossy file with no lossless twin is kept.**
+- **Lossless takes precedence, and nothing is deleted for it.** A lossless file is
+  never "already owned" because of a lossy one, and a clean-up never takes the
+  only lossless take of a song. A held download with a song in lossless that the
+  library has lossy: the file is copied beside the lossy one, read and heard
+  again, then linked; the audit puts the lossy one aside afterwards
+  (`lossless_files_max_per_pass`). Lidarr's own import would delete first.
+- **A held download is judged by its sound, not by its name** (`by_sound.py`):
+  each file is a copy of a song the library plays, a better one, one Lidarr
+  misses, a live take / remix / edit nothing wants, another known song, or
+  unknown. Only a folder of copies (and unwanted versions) goes, whatever it is
+  called (`held_sound_discard_max_per_pass`); one better, wanted, other or
+  unknown file keeps all of it.
+- **A torrent whose files the pipeline took leaves qBittorrent without its data**
+  after `spent_after_hours`, at most `spent_per_pass` a pass; not when files are
+  missing in many torrents at once (a disk that is away).
+- **A loading torrent nothing needs goes** (`unneeded_loads_max_per_pass`): its
+  release was rejected since, or the one album it was fetched for is complete in
+  lossless.
+- **A folder in `.set_aside` gives back what was the album's own**
+  (`set_aside_return_max_per_pass`): files that are the recordings the album
+  misses, under whatever name.
+- **All five are 0 at first**: then the log only says "would remove", "would
+  file" or "would bring back", with the proof.
 - **Ambiguity favours downloading.** Two artists with the same album title, a
   title matching several albums, an unreadable folder — all resolve to "keep".
 - **Mis-parses err toward KEEP**, never toward deselecting something you don't
@@ -403,6 +436,8 @@ All under `/config`, all safe to delete (they rebuild).
 | `assembly.json` | Album-assembly plans. |
 | `interactive_search.json` | Per-album missing clock, cooldowns, blocklisted guids. |
 | `library_audit.csv` | Last audit report. |
+| `rejected_releases.json` | Releases that were rejected, and those that are another record than an album (`wrong_for`). |
+| `lossless_wanted.json` | Not rebuilt: songs whose lossless file a lossy one had replaced, by album; `lossless_search_per_day` of them are searched for a day. |
 | `external_album_audit.json` | Albums MusicBrainz has that Lidarr doesn't. |
 | `ledger.csv` | Every outcome, appended. |
 | `manualimport_cache.json` | Lidarr's answer per download folder, keyed on a folder fingerprint. A probe costs Lidarr 10-20s. |

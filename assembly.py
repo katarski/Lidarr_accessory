@@ -39,7 +39,7 @@ import unicodedata
 import titlematch
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Callable, Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 logger = logging.getLogger("assembly")
 
@@ -350,6 +350,7 @@ class AssemblyPlanner:
     def plan_album(
         self, artist: str, album: str, tracks: Sequence[Dict[str, Any]],
         index: SourceIndex, album_is_various: bool = False,
+        is_song: Optional[Callable[[str, Dict[str, Any]], bool]] = None,
     ) -> Dict[str, Any]:
         """
         Match one album's track list against the source index.
@@ -357,6 +358,10 @@ class AssemblyPlanner:
         `tracks` is Lidarr's track rows [{id, title, trackNumber, ...}].
         Returns a plan dict: {artist, album, total, matched:[...],
         missing:[...], pct, sources:{path: [track titles]}}.
+
+        `is_song(path, track)`: whether that file is that very song. A title
+        does not say it: 14 songs of the cast recording 'Jagged Little Pill'
+        were planned from the album of 1995 (23 Dec 2026).
         """
         want_artist = norm_artist(artist)
         matched: List[Dict[str, Any]] = []
@@ -382,6 +387,7 @@ class AssemblyPlanner:
                 })
                 continue        # nothing to source; it is already in place
             best: Optional[Tuple[float, Dict[str, Any], str]] = None
+            fits: Dict[str, Tuple[float, Dict[str, Any], str]] = {}
             # Only compare against songs the inverted index says could match.
             for e in index.candidates_for(nt):
                 ok, bonus = self._artist_ok(e, want_artist, album_is_various)
@@ -391,12 +397,20 @@ class AssemblyPlanner:
                     if not cand:
                         continue
                     s = similarity(nt, cand) + bonus
+                    if is_song and s >= max(self.min_score, fits.get(
+                            e["path"], (0.0,))[0]):
+                        fits[e["path"]] = (s, e, cand)
                     if best is None or s > best[0]:
                         best = (s, e, cand)
                         if s >= 1.0:       # can't beat an exact hit
                             break
-                if best is not None and best[0] >= 1.0:
+                if best is not None and best[0] >= 1.0 and not is_song:
                     break
+            if is_song:
+                best = next((x for x in sorted(
+                    fits.values(), key=lambda x: -x[0])[:6]
+                    if is_song(x[1]["path"], t)),
+                    best if best and best[0] < self.min_score else None)
             if best and best[0] >= self.min_score:
                 score, e, _c = best
                 matched.append({

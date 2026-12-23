@@ -251,6 +251,13 @@ qbittorrent:
   # been moved into the library. Disk-aware, so it never deletes un-imported
   # files. Supersedes the time-based lidarr.queue_reaper_* when on.
   manage_completed: true
+  # A finished torrent whose own files the pipeline moved into the library,
+  # converted or split can neither seed nor be checked again. Once its folder
+  # has been quiet for spent_after_hours the torrent leaves the client WITHOUT
+  # its data; the folder stays for the later passes and the held curator. At
+  # most spent_per_pass a pass; 0 = only say "would remove" in the log.
+  spent_after_hours: 1
+  spent_per_pass: 0
   # #5: also clean up a completed torrent whose album(s) Lidarr imported ITSELF.
   # Lidarr's default copy/hardlink import leaves the files in the download folder,
   # so the disk-empty check above never fires. When on, a completed music torrent

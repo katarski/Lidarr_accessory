@@ -677,7 +677,56 @@ def multichannel_over_library(lidarr, local_path, candidate) -> Optional[Tuple[i
     return None
 
 
-def folder_fully_owned(lidarr, folder: Path, audios, artist_id=None):
+# Lidarr's words about a folder as a whole. It says them INSTEAD of what it
+# thinks of each file, "Not an upgrade" too.
+_AS_A_WHOLE = ("has unmatched tracks", "has missing tracks",
+               "has fewer tracks than existing release")
+_LOSSLESS_WORDS = ("flac", "alac", "ape", "wavpack", "wav", "aiff", "dsd")
+ONLY_LOSSY = "is lossless, the library's file of it is not"
+_LOSSLESS_EXTS = (".flac", ".wav", ".ape", ".wv", ".aiff", ".aif", ".dsf", ".dff")
+
+
+def _library_has(lidarr, f, c, reasons) -> str:
+    """'' when the library's file of the song is as good as download `f`;
+    else why not. Asked where Lidarr has not said it of the file itself (it
+    turned the folder down as a whole: 18 FLACs of a complete album got the MP3s
+    of a 22-song edition for it on 23 Dec 2026), and of a lossless file always:
+    a lossless one is never given up for a lossy one (the owner, 23 Dec 2026:
+    "Lossless takes precedence")."""
+    said = any(NOT_AN_UPGRADE in r for r in reasons)
+    if not said and not (reasons and all(
+            any(r.startswith(w) for w in _AS_A_WHOLE) for r in reasons)):
+        return "would be imported (Lidarr: %s)" % ("; ".join(reasons) or "accepted")
+    ids = [int(t.get("trackFileId") or 0) for t in c["tracks"]]
+    if Path(f).suffix.lower() in _LOSSLESS_EXTS and any(ids):
+        held = lidarr.trackfile_media([i for i in ids if i]) or {}
+        if any(not str(m[1]).lower().startswith(_LOSSLESS_WORDS)
+               for m in held.values()):
+            return ONLY_LOSSY
+    if said:
+        return ""
+    if not all(ids):
+        return "is a song the library does not have"
+    album = lidarr.get_album((c.get("album") or {}).get("id")) or {}
+    have = lidarr.trackfile_qualities(ids)
+    rank = lidarr.quality_profile_index(
+        (album.get("artist") or {}).get("qualityProfileId"))
+    if not rank or set(have) != set(ids):
+        return "could not be compared (Lidarr did not say what the library has)"
+    mine = ((c.get("quality") or {}).get("quality") or {}).get("id")
+    if any(rank.get(mine, 10 ** 6) > rank.get(q, -1) for q in have.values()):
+        return "is of a better quality than the library's"
+    # Lidarr paired it loosely; it is the song only when it is as long.
+    from by_sound import media
+    m, secs = media(str(f)), sum(float(t.get("duration") or 0)
+                                 for t in c["tracks"]) / 1000.0
+    if not m or not secs or abs(m[0] - secs) > 5.0:
+        return "is longer or shorter than the library's song"
+    return ""
+
+
+def folder_fully_owned(lidarr, folder: Path, audios, artist_id=None,
+                       extras: Optional[list] = None):
     """
     Is EVERY audio file in `folder` already in the library at the same or a
     better quality? (True, why) only when Lidarr's ManualImport maps each file
@@ -694,6 +743,10 @@ def folder_fully_owned(lidarr, folder: Path, audios, artist_id=None):
     file it calls "not an upgrade" can still have more channels than the
     library's copy. Multichannel takes precedence (multichannel_over_library):
     such a file is NOT owned, however the quality profile ranks it.
+
+    `extras`: a list that takes the files Lidarr has no track for, instead of
+    their ending the test; (True, why) then speaks of all the others, of which
+    there is at least one.
     """
     folder = Path(folder)
     if not folder.exists():
@@ -721,18 +774,24 @@ def folder_fully_owned(lidarr, folder: Path, audios, artist_id=None):
     for f in audios:
         c = by_path.get(lidarr.windows_to_lidarr(f))
         if c is None or not c.get("tracks"):
+            if extras is not None and c is not None:
+                extras.append(f)
+                continue
             return False, "%s matches no track in the library" % Path(f).name
         reasons = [str(r.get("reason") or "").lower()
                    for r in (c.get("rejections") or [])]
-        if not any(NOT_AN_UPGRADE in r for r in reasons):
-            return False, ("%s would be imported (Lidarr: %s)"
-                           % (Path(f).name, "; ".join(reasons) or "accepted"))
+        why = _library_has(lidarr, f, c, reasons)
+        if why:
+            return False, "%s %s" % (Path(f).name, why)
         mc = multichannel_over_library(lidarr, f, c)
         if mc is not None:
             return False, ("%s has %d channel(s), the library's copy %d -- "
                            "multichannel takes precedence"
                            % (Path(f).name, mc[0], mc[1]))
-    return True, "all %d file(s) are owned at the same or better quality" % len(audios)
+    if extras and len(extras) == len(audios):
+        return False, "%s matches no track in the library" % Path(audios[0]).name
+    return True, "%s %d file(s) are owned at the same or better quality" % (
+        "all" if not extras else "all but %d of" % len(extras), len(audios))
 
 
 def purge_imported_downloads(

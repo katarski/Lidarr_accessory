@@ -92,6 +92,8 @@ class ReleaseMemory:
         self._sig: Optional[tuple] = None
         self._grabs: Dict[str, Dict[str, Any]] = {}
         self._rejected: List[Dict[str, Any]] = []
+        # album id -> the releases that are another record than that album
+        self._wrong: Dict[str, List[Dict[str, Any]]] = {}
         # kind -> key -> newest ts: rebuilt whenever _rejected changes, so a
         # ranking of hundreds of results costs dict lookups, not title folds.
         self._index: Dict[str, Dict[str, float]] = {k: {} for k in _KINDS}
@@ -127,6 +129,10 @@ class ReleaseMemory:
         self._grabs = g if isinstance(g, dict) else {}
         self._rejected = [x for x in (r if isinstance(r, list) else [])
                           if isinstance(x, dict)]
+        w = d.get("wrong_for")
+        self._wrong = {str(k): [x for x in v if isinstance(x, dict)]
+                       for k, v in (w if isinstance(w, dict) else {}).items()
+                       if isinstance(v, list)}
         self._reindex_locked()
 
     def _reindex_locked(self) -> None:
@@ -156,6 +162,11 @@ class ReleaseMemory:
                     (self._grabs[k] or {}).get("ts") or 0))[
                     :len(self._grabs) - self.max_grabs]:
                 self._grabs.pop(k, None)
+        for k in list(self._wrong):
+            self._wrong[k] = [r for r in self._wrong[k]
+                              if float(r.get("ts") or 0) >= cut][-200:]
+            if not self._wrong[k]:
+                self._wrong.pop(k)
         self._reindex_locked()
 
     def _save_locked(self) -> None:
@@ -165,7 +176,8 @@ class ReleaseMemory:
         try:
             tmp = self.path.with_name(self.path.name + ".tmp")
             tmp.write_text(json.dumps({"version": 1, "grabs": self._grabs,
-                                       "rejected": self._rejected}),
+                                       "rejected": self._rejected,
+                                       "wrong_for": self._wrong}),
                            encoding="utf-8")
             os.replace(tmp, self.path)
             self._sig = self._file_sig()
@@ -215,6 +227,60 @@ class ReleaseMemory:
                                    "lidarr": lidarr, "ts": self._now()})
             self._save_locked()
             return True
+
+    # ---- another record than the album it was taken for -------------------
+
+    def is_wrong_for(self, album_id: Any, thash: Any = "", guid: Any = "",
+                     title: Any = "", why: Any = "") -> bool:
+        """Remember that a release is another record than album `album_id`:
+        it is never taken for THAT album again, for any other it may be. The
+        'Jagged Little Pill' of 1995 was fetched 38 times for the cast
+        recording of 2019; for the album of 1995 it is the right one. True
+        when it was not known yet."""
+        h, aid = str(thash or "").strip().lower(), str(album_id or "")
+        with self._lock:
+            self._load_locked()
+            g = (self._grabs.get(h) or {}) if h else {}
+            guid = str(guid or g.get("guid") or "")[:500]
+            title = str(title or g.get("title") or "")[:300]
+            tkey = title_key(title)
+            if not aid or not (h or guid or tkey):
+                return False
+            rows = self._wrong.setdefault(aid, [])
+            known = [r for r in rows if (h and r.get("hash") == h)
+                     or (tkey and r.get("tkey") == tkey)]
+            for r in known:
+                rows.remove(r)
+            rows.append({"hash": h, "guid": guid, "title": title, "tkey": tkey,
+                         "why": str(why or "").strip()[:200], "ts": self._now()})
+            self._save_locked()
+            return not known
+
+    def wrong_for(self, album_id: Any, raw: Dict[str, Any]) -> str:
+        """Why search result `raw` is not album `album_id`, or ''."""
+        h, g = release_hash(raw), str(raw.get("guid") or "")
+        t, cut = title_key(raw.get("title") or ""), self._now() - self.ttl
+        with self._lock:
+            self._load_locked()
+            for r in self._wrong.get(str(album_id or ""), ()):
+                if float(r.get("ts") or 0) >= cut and (
+                        (h and r.get("hash") == h) or (g and r.get("guid") == g)
+                        or (t and r.get("tkey") == t)):
+                    return str(r.get("why") or "another record")
+        return ""
+
+    def rejected_since(self, thash: Any, when: float) -> str:
+        """The day and reason infohash `thash` was rejected after `when` (its
+        torrent was added), or ''. One added again after that is the owner's."""
+        h = str(thash or "").strip().lower()
+        with self._lock:
+            self._load_locked()
+            for r in reversed(self._rejected):
+                if h and r.get("hash") == h and float(r.get("ts") or 0) > when > 0:
+                    return "%s %s" % (time.strftime(
+                        "%d %b %H:%M", time.localtime(float(r["ts"]))),
+                        r.get("why") or "")
+        return ""
 
     def lidarr_took(self, thash: Any) -> Optional[bool]:
         """What the newest rejection of `thash` recorded about Lidarr's own

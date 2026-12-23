@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -108,6 +109,51 @@ class Owned(unittest.TestCase):
         owned, why = o._folder_fully_owned(self.album, "A", self.files)
         self.assertFalse(owned)
         self.assertIn("02.flac", why)
+
+    WHOLE = {"reason": "Has unmatched tracks"}
+
+    def _edition(self, mine="MP3-320", theirs="FLAC", secs=200.0, rej=None, ids=(101, 102)):
+        """An edition of 22 songs beside the complete one of 18, in small:
+        Lidarr turns the folder down as a whole and does not say more."""
+        for n, f in enumerate(self.files):
+            self.files[n] = f.rename(f.with_suffix(".flac" if mine == "FLAC" else ".mp3"))
+        cands = self.cands([rej or self.WHOLE], [rej or self.WHOLE])
+        q = {"FLAC": 6, "MP3-320": 4}
+        for c, i in zip(cands, ids):
+            c["tracks"] = [{"id": i, "trackFileId": i, "duration": 200000}]
+            c.update(album={"id": 9}, quality={"quality": {"id": q[mine]}})
+        extra = self.album / "22 - Could It Be Magic (Dance Mix).mp3"
+        extra.write_bytes(b"x")
+        cands.append({"path": str(extra), "tracks": [], "rejections": [self.WHOLE]})
+        li = FakeLidarr(cands)
+        li.get_album = lambda i: {"id": i, "artist": {"qualityProfileId": 1}}
+        li.trackfile_qualities = lambda ids: {i: q[theirs] for i in ids if i}
+        li.trackfile_media = lambda ids: {i: (2, theirs) for i in ids}
+        li.quality_profile_index = lambda p: {4: 1, 6: 2}
+        o, extras = orch(self.root, li, None), []
+        with mock.patch("by_sound.media", return_value=(secs, False, 16, 2, 320)):
+            owned, why = o._folder_fully_owned(
+                self.album, "A", self.files + [extra], extras)
+            self.assertFalse(o._folder_fully_owned(
+                self.album, "A", self.files + [extra])[0])     # as ever without
+        return owned, why, [p.name for p in extras]
+
+    def test_a_folder_turned_down_as_a_whole_is_compared_song_by_song(self):
+        """18 FLACs were replaced by the MP3s of such a folder (23 Dec 2026)."""
+        owned, why, extras = self._edition()
+        self.assertTrue(owned, why)
+        self.assertEqual(extras, ["22 - Could It Be Magic (Dance Mix).mp3"])
+
+    def test_a_lossless_one_is_never_owned_by_a_lossy_one(self):
+        self.assertIn("lossless", self._edition("FLAC", "MP3-320")[1])
+        self.assertFalse(self._edition("FLAC", "MP3-320", rej=NOT_UPGRADE)[0])
+        self.assertTrue(self._edition("FLAC", "FLAC", rej=NOT_UPGRADE)[0])
+
+    def test_another_length_a_missing_song_or_another_objection_is_not_owned(self):
+        self.assertIn("longer or shorter", self._edition(secs=260.0)[1])
+        self.assertIn("does not have", self._edition(ids=(101, 0))[1])
+        self.assertIn("would be imported", self._edition(
+            rej={"reason": "Album match is not close enough"})[1])
 
     def test_lidarr_failing_keeps_the_download(self):
         o = orch(self.root, FakeLidarr([]), None)
