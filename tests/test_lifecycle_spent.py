@@ -188,9 +188,11 @@ class FetchedFor(unittest.TestCase):
     def test_only_a_folder_the_ledger_names_was_worked_on(self):
         led = self.root / "ledger.csv"
         led.write_text("timestamp_utc,cue_path,artist\n2026-12-20,/downloads/"
-                       "Betty Boo - Boomerang/CD1/x.cue,Betty\n", encoding="utf-8")
+                       "Betty Boo - Boomerang/CD1/x.cue,Betty\n2026-12-20,\"/downloads/"
+                       "Gary Numan Outland (I.R.S., 71)/x.cue\",Gary\n", encoding="utf-8")
         self.o.cfg.ledger_file = led
         self.assertTrue(self.o.worked_on(self.folder))
+        self.assertTrue(self.o.worked_on(self.root / "Gary Numan Outland (I.R.S., 71)"))
         self.assertFalse(self.o.worked_on(self.root / "Betty Boo"))
         self.assertFalse(self.o.worked_on(self.folder / "CD1"))
         self.assertFalse(self.o.worked_on("/elsewhere/Betty Boo - Boomerang"))

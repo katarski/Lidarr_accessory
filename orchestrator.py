@@ -18797,12 +18797,13 @@ class Orchestrator:
             return cached[1]
         tops = set()
         try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                for line in fh:
-                    parts = line.split(",", 2)
+            # Read as the CSV it is: a folder with a comma in its name ('Gary
+            # Numan [1991] Outland (I.R.S. Records, 7130772)') stands in quotes.
+            with open(path, encoding="utf-8", errors="replace", newline="") as fh:
+                for parts in csv.reader(fh):
                     if len(parts) > 1 and parts[1].startswith("/downloads/"):
                         tops.add(parts[1][len("/downloads/"):].split("/")[0].lower())
-        except OSError:
+        except (OSError, csv.Error):
             return set()
         self._ledger_tops_cache = (key, tops)
         return tops
