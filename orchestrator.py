@@ -562,6 +562,12 @@ class OrchestratorConfig:
     # Held downloads whose every song the library plays already, told by the
     # sound (by_sound.py), deleted per pass; 0 = only said ("would remove").
     held_sound_discard_max_per_pass: int = 0
+    # Torrents still loading that nothing needs any more (rejected meanwhile,
+    # or their album is complete): removed per curator pass; 0 = only said.
+    unneeded_loads_max_per_pass: int = 0
+    # Albums per audit that get their own songs back from .set_aside; 0 = only
+    # said.
+    set_aside_return_max_per_pass: int = 0
     # Of those, rows whose library summary says the library has the album: each
     # is checked file by file against the library (a Lidarr import preview,
     # ~5-20 s), so fewer per pass.
@@ -6261,6 +6267,7 @@ class Orchestrator:
         self, artist_id: int, album: Dict[str, Any],
         tracks: Sequence[Dict[str, Any]],
         songs: Sequence[Tuple[Dict[str, Any], Path]], quality: Dict[str, Any],
+        what: str = "prefer-lossless",
     ) -> bool:
         """Link each track of the album's monitored release to a file that lies
         in the artist's own folder (_relink_wrong_songs: what Lidarr does with
@@ -6271,7 +6278,7 @@ class Orchestrator:
         rids = [r.get("id") for r in album.get("releases") or []
                 if r.get("monitored")]
         if len(rids) != 1 or self.lidarr.import_open(album_id, artist_id):
-            logger.info("prefer-lossless: %r (%s) waits -- %s",
+            logger.info("%s: %r (%s) waits -- %s", what,
                         album.get("title"), album_id,
                         "a download of it is open" if len(rids) == 1 else
                         "%d releases of it are monitored" % len(rids))
@@ -6295,9 +6302,9 @@ class Orchestrator:
         had = sum(bool(t.get("trackFileId")) for t in tracks)
         have = sum(map(bool, ids.values()))
         gone = [p.name for _, p in songs if not p.exists()]
-        what = ("prefer-lossless: %r (%s) -- %d of %d song(s) linked to "
+        what = ("%s: %r (%s) -- %d of %d song(s) linked to "
                 "another file (%d filed, %d before)" % (
-                    album.get("title"), album_id,
+                    what, album.get("title"), album_id,
                     sum(path_of.get(ids.get(int(t["id"]))) == at(right)
                         for t, right in songs), len(songs), have, had))
         if have < had or gone:
@@ -7299,9 +7306,11 @@ class Orchestrator:
     # blocklisted"; "blacklisted" before Lidarr 1.0).
     _LIDARR_BLOCKLISTED_RE = re.compile(r"(?i)\b(?:block|black)\s*-?\s*list")
 
-    def _release_rejected(self, raw: Dict[str, Any]) -> str:
+    def _release_rejected(self, raw: Dict[str, Any],
+                          album_id: Optional[int] = None) -> str:
         """Why this search result must not be grabbed again -- Lidarr has it
-        on its blocklist, or the pipeline rejected it before -- or ''."""
+        on its blocklist, the pipeline rejected it before, or it turned out to
+        be another record than album `album_id` -- or ''."""
         for rej in raw.get("rejections") or []:
             if isinstance(rej, dict):
                 txt = rej.get("reason") or rej.get("message") or ""
@@ -7311,6 +7320,9 @@ class Orchestrator:
                 return "on Lidarr's blocklist"
         try:
             kind = self._release_memory().rejected(raw)
+            other = not kind and self._release_memory().wrong_for(album_id, raw)
+            if other:
+                return "another record than this album, by its sound: " + other
         except Exception as exc:  # noqa: BLE001
             logger.debug("release memory: lookup failed: %s", exc)
             kind = ""
@@ -7370,6 +7382,12 @@ class Orchestrator:
     def _songs_missing(alb: Dict[str, Any]) -> int:
         return (int((alb.get("statistics") or {}).get("trackCount") or 0)
                 - _album_track_file_count(alb))
+
+    def _songs_to_fetch(self, alb: Dict[str, Any]) -> int:
+        """_songs_missing without those that lie in the album's folder, as
+        interactive_search_pass found them (_songs_lying_there)."""
+        lying = getattr(self, "_lying", None) or {}
+        return self._songs_missing(alb) - len(lying.get(int(alb.get("id") or 0)) or ())
 
     def _reap_note(self, thash: Any, single: bool = True) -> str:
         """The message suffix for a torrent a discard removed with a blocklist:
@@ -7995,7 +8013,7 @@ class Orchestrator:
           the emptied cast recording, and three were too few to be asked);
         - a COMPLETE album has a song as long as each of the files, and each
           SOUNDS like one of its files: nothing leaves that is not kept there;
-        - the two songs are not one recording to MusicBrainz either."""
+        - none of those songs is a recording of this album to MusicBrainz."""
         aid = int(album_rec["id"])
         whole = [a for a in albums if int(a["id"]) != aid
                  and 0 < int((a.get("statistics") or {}).get("totalTrackCount")
@@ -8017,7 +8035,13 @@ class Orchestrator:
             return float(t.get("duration") or 0) / 1000.0
 
         song_of: Dict[Path, Dict[str, Any]] = {}
-        for t in self.lidarr.list_tracks_for_album(aid) or []:
+        own = self.lidarr.list_tracks_for_album(aid) or []
+        # Any song of the album, not only the one the file stands for: five of
+        # the ten files of Natalie Cole's 'Christmas With You' were its own
+        # recordings under each other's names, and the folder was set aside
+        # with them, as all ten are on 'The Magic of Christmas' too (22 Dec).
+        recs = {str(t.get("foreignRecordingId") or "") for t in own} - {""}
+        for t in own:
             if int(t.get("trackFileId") or 0) in mine:
                 song_of[here[mine[int(t["trackFileId"])]]] = t
         known = [abs(lasts(t) - secs[p]) for p, t in song_of.items() if lasts(t)]
@@ -8049,9 +8073,8 @@ class Orchestrator:
             for p in audios:
                 twin = next((t for t in near[p] if same_recording(
                     sound(p), sound(path_of[int(t["trackFileId"])]))), None)
-                rec = (twin or {}).get("foreignRecordingId")
-                if twin is None or (rec and rec == song_of.get(p, {}).get(
-                        "foreignRecordingId")):
+                if twin is None or str(
+                        twin.get("foreignRecordingId") or "") in recs:
                     break
             else:
                 return other
@@ -8503,6 +8526,207 @@ class Orchestrator:
                 album_rec.get("title"), album_id, have, had, gone or "none")
         return ("re-linked %d of %d song(s) that had another song's file "
                 "(%d filed, %d before)" % (landed, len(found), have, had))
+
+    def _own_songs_among(
+        self, tracks: Sequence[Dict[str, Any]], files: Sequence[Path],
+        by_title: bool = False,
+    ) -> List[Tuple[Dict[str, Any], Path]]:
+        """[(song, file)] of the songs without a file whose own recording is
+        among `files`: as long as the song, and AcoustID knows it as the
+        track's MusicBrainz recording. `by_title`: or by the song's title and
+        version ('Da Bomb' of 2011 has the songs of 1996 under other ids)."""
+        from song_harvest import _same_song_title, variant_markers
+
+        def sounds_like(p: Path, t: Dict[str, Any]) -> bool:
+            title = (self._heard(p) or {}).get("title")
+            return bool(title) and _same_song_title(title, t.get("title")) and (
+                variant_markers(title) == variant_markers(t.get("title")))
+
+        missing = [t for t in tracks if t.get("duration")
+                   and not (t.get("hasFile") or t.get("trackFileId"))]
+        secs = {p: self._audio_duration_seconds(p) for p in files} if missing else {}
+        out: List[Tuple[Dict[str, Any], Path]] = []
+        for sure in (True, False) if by_title else (True,):
+            for t in missing:
+                if t in [x[0] for x in out]:
+                    continue
+                fits = [p for p in files if secs[p] and abs(
+                            secs[p] - float(t["duration"]) / 1000.0) <= self._WRONG_LENGTH
+                        and p not in [x[1] for x in out]
+                        and (self._known_as(p, t) if sure else sounds_like(p, t))]
+                if fits:
+                    out.append((t, self._best_of(fits, t)))
+        return out
+
+    def _link_lying_songs(
+        self, album_rec: Dict[str, Any], artist_id: int, album_dir: Path,
+        audios: Sequence[Path], seen: Dict[str, Any], budget: List[int],
+    ) -> str:
+        """The audit's step for an album with songs missing whose own files lie
+        in its folder: Lidarr has them on a release it does not follow, or on
+        no song. They are linked (_link_songs). What was done, "" for nothing.
+
+        Gary Numan's 'Outland' counted 15 of 18 from 5 Nov 2026 on with the
+        three others in the folder. It was fetched 16 times for them, and each
+        import failed on the file that was there already. By the recording's id
+        only; asked once per state of the folder and week."""
+        if budget[0] <= 0:
+            return ""
+        key = "lying:" + str(album_dir)
+        now = [self._names_signature(album_dir, list(audios)),
+               _album_track_file_count(album_rec)]
+        prev = seen.get(key)
+        if (isinstance(prev, list) and prev[:2] == now
+                and time.time() - float(prev[2]) < self._AUDIT_SEEN_TTL):
+            return ""
+        li, aid = self.lidarr, int(album_rec["id"])
+        gen, silent = self._lidarr_generation(), self._acoustid_silent()
+        tracks = li.list_tracks_for_album(aid) or []
+        found = self._own_songs_among(tracks, audios)
+        if self._lidarr_generation() != gen or self._acoustid_silent() != silent:
+            return ""                        # it could not be told: asked again
+        if found:
+            album = li.get_album(aid) or {}
+            hidden, free = li.files_on_other_releases(album), li.unmapped_files()
+            if hidden is None or free is None or self._lidarr_generation() != gen:
+                return ""
+            quality = {**hidden, **free}
+            home = str((album.get("artist") or {}).get("path") or "").rstrip("/")
+            found = [(t, p) for t, p in found for at in [li.windows_to_lidarr(p)]
+                     if home and at.startswith(home + "/")
+                     and ((quality.get(at) or {}).get("quality") or {}).get("id")]
+        if not found:
+            seen[key] = now + [time.time(), "none"]
+            return ""
+        budget[0] -= 1
+        if not self._link_songs(artist_id, album, tracks, found, quality,
+                                what="audit"):
+            return ""
+        seen[key] = now + [time.time(), "linked"]
+        return "linked %d missing song(s) that lay in the folder: %s" % (
+            len(found), ", ".join(p.name for _, p in found)[:200])
+
+    def _bring_back_set_aside(self, budget: int = 0) -> int:
+        """Songs in SET_ASIDE_DIR that are the recordings a monitored album
+        misses go back into that album's folder, under their right names, and
+        are linked; how many albums. An album folder was set aside whole, by a
+        rule that did not see it when some files were the album's own under
+        other names (_album_these_files_are). What is not a missing song stays
+        there. `budget`: albums a pass; 0 = only said, "would bring back"."""
+        root = Path(self.cfg.library_root_windows or "")
+        base, li, done = root / self.SET_ASIDE_DIR, self.lidarr, 0
+        if not base.is_dir() or self._acoustid_silent() is None:
+            return 0
+        for folder in sorted(p for p in base.glob("*/*") if p.is_dir()):
+            files = [p for p in sorted(folder.iterdir()) if p.is_file()
+                     and p.suffix.lower() in _ALL_AUDIO_EXTS]
+            if not files:
+                continue
+            sig = [folder.name, len(files), int(folder.stat().st_mtime)]
+            said = self.__dict__.setdefault("_set_aside_said", {})
+            if budget <= 0 and said.get(str(folder)) == sig:
+                continue
+            gen, silent = self._lidarr_generation(), self._acoustid_silent()
+            name = re.sub(r" \(\d{1,3}\)$", "", folder.name)   # _set_aside_folder's
+            art = next((a for a in li.artists() or [] if os.path.basename(
+                str(a.get("path") or "").rstrip("/")) == folder.parent.name), None)
+            alb = next((a for a in (li.list_albums_for_artist(int(art["id"]))
+                                    if art else None) or []
+                        if a.get("monitored") and self._folder_is_album(name, a)), None)
+            if alb is None:
+                continue
+            tracks = li.list_tracks_for_album(int(alb["id"])) or []
+            found = self._own_songs_among(tracks, files)
+            if self._lidarr_generation() != gen or self._acoustid_silent() != silent:
+                return done                  # it could not be told: asked again
+            said[str(folder)] = sig
+            if not found:
+                continue
+            what = "%d of the %d file(s) in %s are songs %r (%s) misses: %s" % (
+                len(found), len(files), folder, alb.get("title"), alb["id"],
+                ", ".join("%r <- %s" % (t.get("title"), p.name) for t, p in found))
+            if budget <= 0:
+                logger.info("set aside: would bring back %s", what)
+                continue
+            if done >= budget:
+                break
+            done += self._put_back(art, alb, tracks, found, root / folder.parent.name
+                                   / name, what)
+        return done
+
+    def _put_back(self, art, alb, tracks, found, home: Path, what: str) -> int:
+        """_bring_back_set_aside for one album: moved, then linked. A move that
+        fails, or finds a file of that name, leaves the file where it is; one
+        that Lidarr does not link lies in its album's folder, where the audit
+        links it (_link_lying_songs)."""
+        discs = len({t.get("mediumNumber") for t in tracks}) > 1
+        moved: List[Tuple[Dict[str, Any], Path]] = []
+        home.mkdir(parents=True, exist_ok=True)
+        for t, p in found:
+            no = "%02d" % int(t.get("absoluteTrackNumber") or 0)
+            if discs:
+                no = "%s-%s" % (t.get("mediumNumber"), no)
+            to = home / (re.sub(r'[\\/:*?"<>|]', "_", " - ".join((
+                str(art.get("artistName")), str(alb.get("title")), no,
+                str(t.get("title"))))) + p.suffix)
+            try:
+                if to.exists():
+                    raise FileExistsError(str(to))
+                os.rename(p, to)             # never a copy
+            except OSError as exc:
+                logger.warning("set aside: %s stays there: %s", p, exc)
+                continue
+            moved.append((t, to))
+        if not moved:
+            return 0
+        logger.info("set aside: brought back %s", what)
+        at = self.lidarr.windows_to_lidarr
+        quality = {str(c.get("path")): c.get("quality") for c in
+                   self.lidarr.manual_import_candidates(
+                       at(home), artist_id=int(art["id"]), force=True) or []}
+        ready = [(t, p) for t, p in moved
+                 if ((quality.get(at(p)) or {}).get("quality") or {}).get("id")]
+        album = self.lidarr.get_album(int(alb["id"])) or {}
+        if ready and album:
+            self._link_songs(int(art["id"]), album, tracks, ready, quality,
+                             what="set aside")
+        return 1
+
+    @staticmethod
+    def _folder_is_album(name: str, album: Dict[str, Any]) -> bool:
+        """A library folder's name, 'Title (Year)', is this album's."""
+        m = re.match(r"^(.*?)(?: \((\d{4})\))?$", name)
+        year = str(album.get("releaseDate") or "")[:4]
+        return (_match_key(m.group(1)) == _match_key(album.get("title") or "")
+                and (not m.group(2) or not year or m.group(2) == year))
+
+    def _songs_lying_there(self, alb: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """The songs Lidarr misses of an album whose files lie in the album's
+        own folder all the same (_own_songs_among): nothing to fetch."""
+        aid = int(alb.get("id") or 0)
+        home = str((alb.get("artist") or {}).get("path") or "")
+        if not (aid and home) or self._acoustid_silent() is None:
+            return []
+        try:
+            art = Path(self.lidarr.lidarr_to_windows(home))
+            dirs = [d for d in art.iterdir()
+                    if self._folder_is_album(d.name, alb) and d.is_dir()]
+        except OSError:
+            return []
+        files = [p for d in dirs for p in self._album_audio_everywhere(d)]
+        if not files:
+            return []
+        gen, silent = self._lidarr_generation(), self._acoustid_silent()
+        tracks = self.lidarr.list_tracks_for_album(aid) or []
+        used = {str(f.get("path")) for f in
+                self.lidarr.list_trackfiles_for_album(aid) or []
+                if f.get("id") in {t.get("trackFileId") for t in tracks}}
+        found = self._own_songs_among(
+            tracks, [p for p in files if self.lidarr.windows_to_lidarr(p)
+                     not in used], by_title=True)
+        if self._lidarr_generation() != gen or self._acoustid_silent() != silent:
+            return []
+        return [t for t, _p in found]
 
     def _filed_elsewhere(self, album_rec: Optional[Dict[str, Any]],
                          album_dir: Path,
@@ -12302,6 +12526,12 @@ class Orchestrator:
         relink_limit = int(getattr(
             self.cfg, "library_audit_relink_albums", 0) or 0)
         relink_budget = [relink_limit]
+        if in_act_mode:
+            try:
+                self._bring_back_set_aside(max(0, int(getattr(
+                    self.cfg, "set_aside_return_max_per_pass", 0) or 0)))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("audit: songs set aside not brought back: %s", exc)
         look_budget = [self._LOOKS_PER_PASS]
         record_budget = [self._RECORDS_PER_PASS]
         folder_budget = [self._OLD_QUARANTINES_PER_PASS]
@@ -12607,6 +12837,25 @@ class Orchestrator:
                                     logger.warning(
                                         "audit: whose songs %s holds could not "
                                         "be told: %s", album_dir, exc)
+                        if (in_act_mode and not aside
+                                and files_in_lidarr < wanted):
+                            aid = int(artist_rec["id"])
+                            try:
+                                linked = self._link_lying_songs(
+                                    album_rec, aid, album_dir,
+                                    self._album_audio_everywhere(album_dir),
+                                    audit_seen, relink_budget)
+                            except Exception as exc:  # noqa: BLE001
+                                logger.warning(
+                                    "audit: missing songs lying in %s: %s -- no "
+                                    "more of it this pass", album_dir, exc)
+                                relink_budget[0], linked = -1, ""
+                            if linked:
+                                logger.info("audit: %s -- %s", album_dir, linked)
+                                artist_files.pop(aid, None)
+                                files_in_lidarr = _album_track_file_count(
+                                    self.lidarr.get_album(int(album_rec["id"]))
+                                    or album_rec)
                         if aside:
                             reason = "album holds another album's songs only"
                         elif (files_in_lidarr > 0 and wanted
@@ -14593,7 +14842,7 @@ class Orchestrator:
             if not guid or guid in blocked:
                 continue
             title = raw.get("title") or ""
-            rejected = self._release_rejected(raw)
+            rejected = self._release_rejected(raw, rec.get("id"))
             if rejected:
                 dropped_rejected.append(f"{title} [{rejected}]")
                 continue
@@ -15052,6 +15301,7 @@ class Orchestrator:
         keep_ids: List[Any] = []
         unanswered = 0
         min_pct = float(getattr(self.cfg, "assembly_min_pct", 10.0))
+        held: Dict[int, Any] = {}           # songs_held, by artist
         for a in gaps:
             aid = a.get("id")
             artist = ((a.get("artist") or {}).get("artistName")) or ""
@@ -15067,7 +15317,8 @@ class Orchestrator:
                 # answer, and its plan must not be pruned for it.
                 unanswered += 1
                 continue
-            plan = planner.plan_album(artist, title, tracks, index)
+            plan = planner.plan_album(artist, title, tracks, index,
+                                      is_song=self._is_song_of(a, held))
             if plan["n_matched"] <= 0 or plan["pct"] < min_pct:
                 store.remove(aid)      # nothing useful (any more) for this album
                 continue
@@ -15110,6 +15361,45 @@ class Orchestrator:
         return planned
 
     # ---- Assembly tab actions (requirement e, stage 2) ------------------
+    def _is_song_of(self, album: Dict[str, Any], held: Dict[int, Any]):
+        """is_song(path, track) for the assembly planner: what the harvest
+        asks before it files a download as a track (song_harvest): the version,
+        the length, the sound, and that it is not the recording the library has
+        on another album. `held`: songs_held by artist, kept for the pass."""
+        import song_harvest as SH
+        art = album.get("artist") or {}
+        aid = int(album.get("artistId") or art.get("id") or 0)
+
+        def songs(i: int):
+            if held.get(i) is None:
+                held[i] = SH.songs_held(self.lidarr, i)
+            return held[i]
+
+        def is_song(path: str, t: Dict[str, Any]) -> bool:
+            src = SH.read_tags(path)
+            want = SH.WantedTrack(
+                str(t.get("title") or ""), int(t.get("id") or 0),
+                int(album["id"]), str(album.get("title") or ""), aid,
+                str(art.get("artistName") or ""), None,
+                int(t.get("duration") or 0),
+                recording_id=str(t.get("foreignRecordingId") or ""),
+                artist_mbid=str(art.get("foreignArtistId") or ""))
+            # Whose it is and what it is called the planner has settled.
+            rep = SH.match_files(
+                [src], {SH.norm_title(src.title): [want]}, require_artist=False,
+                tolerance_seconds=float(getattr(
+                    self.cfg, "harvest_duration_tolerance", 10.0)),
+                allow_unknown_duration=True) if SH.norm_title(src.title) else None
+            if rep is not None and not rep.matches:
+                return False
+            ok, _no = SH.acoustid_verify(
+                rep.matches if rep else [SH.Match(src, want, 0, "duration-unknown")],
+                getattr(self, "acoustid", None),
+                min_score=float(getattr(self.cfg, "harvest_acoustid_min_score", 0.5)),
+                held=songs)
+            return bool(ok)
+        return is_song
+
     def assembly_remove(self, album_id):
         """Dismiss an assembly plan. Drops the ROW only -- never touches audio."""
         store = getattr(self, "assembly", None)
@@ -16758,11 +17048,14 @@ class Orchestrator:
             return difflib.SequenceMatcher(None, title, name).ratio() >= 0.82
 
         held, missing = [], []
+        lying = {t.get("id") for t in
+                 (getattr(self, "_lying", None) or {}).get(album_id) or ()}
         for t in rows:
             title = self._norm_title(t.get("title") or "")
             if not title:
                 return False                 # '?': cannot be looked for
-            (held if t.get("hasFile") or t.get("trackFileId") else missing).append(title)
+            (held if t.get("hasFile") or t.get("trackFileId")
+             or t.get("id") in lying else missing).append(title)
         if not missing or not all(names) or any(
                 t in n or n in t or close(n, t) for n in names for t in missing):
             return False
@@ -16906,7 +17199,7 @@ class Orchestrator:
         if not results:
             return False
 
-        gap = self._songs_missing(alb)
+        gap = self._songs_to_fetch(alb)
         cands = self._rank_releases(self._drop_had(label, results, st, gap),
                                     artist, album,
                                     st.get("blocklisted") or [], album_rec=alb)
@@ -17009,7 +17302,7 @@ class Orchestrator:
                         "search; not an attempt, tried again when it answers",
                         label)
             return None
-        gap = self._songs_missing(alb)
+        gap = self._songs_to_fetch(alb)
         cands = self._rank_releases(
             self._drop_had(label, releases, st, gap), artist, album,
             st.get("blocklisted") or [], album_rec=alb)
@@ -17327,6 +17620,8 @@ class Orchestrator:
             # Best single missing-album match.
             best_ratio, best_match = 0.0, None
             for specific, t, exp, aid in m_norm:
+                if self._release_memory().wrong_for(aid, raw):
+                    continue             # taken for it once: another record
                 # The album must be NAMED, here too. By containment alone
                 # "Muddy Waters / Muddy Waters" matched every Muddy Waters
                 # album -- Folk Singer, Hard Again, King Bee, At Newport --
@@ -17716,6 +18011,12 @@ class Orchestrator:
                 self._note_had(st, cand, gap)
                 return True
             self._note_grab(thash, guid, cand.get("title"))
+            if _alb_id:
+                # As the album search does. Without it nobody could tell later
+                # what a third of the downloads had been fetched for (23 Dec
+                # 2026), a wrong record among them.
+                self.record_grab_target(thash, _alb_id, artist_id,
+                                        str(cand.get("title") or ""))
             if cand.get("_is_disco"):
                 verdict, detail = self._verify_discography(
                     qbt, thash, cand.get("title") or "", missing=missing)
@@ -17958,6 +18259,37 @@ class Orchestrator:
                     alb.get("title"), aid, twin.get("id"))
             st["owned_as"] = twin.get("id")
             st["last_attempt"] = now
+
+        # Songs that lie in the album's folder, only not linked, are not
+        # fetched again: 'Outland' was, 16 times (23 Dec 2026).
+        self._lying: Dict[int, List[Dict[str, Any]]] = {}
+        to_fetch = []
+        for alb, st, aid in picked_albums:
+            try:
+                there = self._songs_lying_there(alb)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("interactive search: folder of %s not read: %s",
+                             aid, exc)
+                there = []
+            whole = bool(there) and len(there) >= self._songs_missing(alb)
+            if there and len(there) != st.get("lying"):
+                logger.info(
+                    "interactive search: %s - %s: %d of its %d missing song(s) "
+                    "lie in its folder, by their sound -- %s",
+                    (alb.get("artist") or {}).get("artistName"), alb.get("title"),
+                    len(there), self._songs_missing(alb),
+                    "not searched" if whole else "searched for the others")
+            st["lying"], st["lying_all"] = len(there), whole
+            if whole:
+                st["last_attempt"] = now
+                continue
+            self._lying[aid] = there
+            to_fetch.append((alb, st, aid))
+        picked_albums = to_fetch
+        # nor for the artist's other gaps
+        all_missing_by_artist = {
+            a: [m for m in v if not (state.get(str(m[2])) or {}).get("lying_all")]
+            for a, v in all_missing_by_artist.items()}
 
         # Still grouped by artist: that is the unit the discography fallback
         # works on, and it keeps one artist's albums together in the log.
@@ -19572,7 +19904,8 @@ class Orchestrator:
                             str(t.get("foreignRecordingId") or ""),
                             str(al.get("title") or ""),
                             str(self.lidarr.lidarr_to_windows(p)),
-                            float(t.get("duration") or 0) / 1000.0))
+                            float(t.get("duration") or 0) / 1000.0,
+                            int(al["id"])))
             for key, rows in SH.build_wanted_index(self.lidarr, aid).items():
                 index.setdefault(key, []).extend(rows)
                 wanted |= {w.recording_id for w in rows if w.recording_id}
@@ -19658,6 +19991,7 @@ class Orchestrator:
                 was = {"sig": sig, "at": time.time(), "spare": by_sound.spare(heard),
                        "why": by_sound.said(heard)}
                 store.update(it["id"], sound=was)
+                self._note_wrong_record(folder, heard)
                 if not was["spare"]:
                     logger.info("held by sound: %s stays -- %s", folder.name, was["why"])
                     continue
@@ -19671,6 +20005,97 @@ class Orchestrator:
                 done += bool(self._held_discard_row(
                     it, folder, "%s; %.0f MB" % (was["why"], size / 1e6)))
         return done
+
+    def _drop_unneeded_loads(self, budget: int = 0) -> int:
+        """Torrents of ours that are still loading and that nothing needs:
+
+        - one whose release this pipeline has rejected since it was added. Its
+          removal had failed: 'Artifacts III' of the Beatles stood in the client
+          from 22 Dec 2026 on, as qBittorrent had not answered at that moment;
+        - one fetched for a single album that is complete in the meantime with
+          lossless files only, when the torrent holds music of one folder or
+          one disc image. A discography is the deselect's, album by album.
+
+        Both go with what was loaded of them. `budget`: how many a pass; 0 =
+        only said, "would remove", once a day."""
+        q, cat = self._get_qbt(), str(getattr(self.cfg, "qbt_category", "") or "")
+        if q is None or not cat:
+            return 0
+        gen, done = self._lidarr_generation(), 0
+        said = self.__dict__.setdefault("_unneeded_said", {})
+        for t in q.torrents(category=cat) or []:
+            h = str(t.get("hash") or "").lower()
+            if not h or float(t.get("progress") or 0) >= 1 or not self._qbt_ours(t):
+                continue
+            why = self._release_memory().rejected_since(h, float(t.get("added_on") or 0))
+            if why:
+                why = "rejected before %s, its removal had failed" % why
+            else:
+                why = self._load_not_needed(q, t, h)
+            if not why or self._lidarr_generation() != gen:
+                continue
+            what = "%r (%.0f %% of %.0f MB loaded): %s" % (
+                str(t.get("name"))[:80], 100 * float(t.get("progress") or 0),
+                float(t.get("size") or 0) / 1e6, why)
+            if budget <= 0:
+                if time.time() - said.get(h, 0.0) >= 86400:
+                    said[h] = time.time()
+                    logger.info("loading, not needed: would remove %s", what)
+            elif done < budget and self._remove_torrent(
+                    h, delete_files=True, blocklist=False, qbt=q,
+                    why=" (nothing needs it)"):
+                done += 1
+                logger.info("loading, not needed: removed %s", what)
+        return done
+
+    def _load_not_needed(self, q, t: Dict[str, Any], h: str) -> str:
+        """The second case of _drop_unneeded_loads: why, or ''."""
+        tgt = (self._grab_targets() or {}).get(h) or self._queue_target_for_hash(h)
+        aid = int((tgt or {}).get("album_id") or 0)
+        alb = (self.lidarr.get_album(aid) or {}) if aid else {}
+        total = int((alb.get("statistics") or {}).get("totalTrackCount") or 0)
+        if not total or _album_track_file_count(alb) < total:
+            return ""
+        # For this album alone, as far back as Lidarr's history goes: a set of
+        # Peggy Lee's was fetched for 47 albums, and its row names one.
+        if self.lidarr.grabbed_for(h) not in ({aid}, set()):
+            return ""
+        files = [str(f.get("name") or "") for f in q.files(h) or []]
+        images = {".iso", ".nrg", ".img", ".mdf", ".bin"}
+        discs = [n for n in files if os.path.splitext(n)[1].lower() in images]
+        audio = [n for n in files
+                 if os.path.splitext(n)[1].lower() in _ALL_AUDIO_EXTS]
+        if not (audio or discs) or len(discs) > 1 or (discs and audio) or len(
+                {os.path.dirname(n) for n in audio}) > 1:
+            return ""
+        media = self.lidarr.album_trackfile_media(aid) or []
+        if len(media) < total or not all(
+                str(x[1]).lower().startswith(self._LOSSLESS_QUALITY_PREFIXES)
+                for x in media):
+            return ""                        # it could be the better one
+        return "%r (%s), for which it was fetched, has all %d songs, lossless" % (
+            alb.get("title"), aid, total)
+
+    def _note_wrong_record(self, folder: Path, heard: Sequence[Any]) -> bool:
+        """A download that is another record than the album it was fetched for,
+        by the sound of every file (by_sound.another_record): its release is
+        not taken for that album again. Nothing else happens to it here."""
+        import by_sound
+        tgt = self._grab_target_for_folder(folder) or {}
+        aid = int(tgt.get("album_id") or 0)
+        if not aid or not by_sound.another_record(heard, aid):
+            return False
+        alb = self.lidarr.get_album(aid) or {}
+        if not alb or self._songs_missing(alb) <= 0:
+            return False                 # nothing to be fetched for it anyway
+        h = str(tgt.get("hash") or "")
+        new = self._release_memory().is_wrong_for(
+            aid, h, title=tgt.get("title") or folder.name, why=by_sound.said(heard))
+        if new:
+            logger.info("held by sound: %s is not %r (%s), for which it was "
+                        "fetched -- that release is not taken for it again",
+                        folder.name, alb.get("title"), aid)
+        return new
 
     def _held_lidarr_types(self, artist: str, album: str) -> List[str]:
         """The secondary types (Compilation, Live ...) Lidarr gives the
@@ -20024,6 +20449,11 @@ class Orchestrator:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("held curator: judging downloads by their "
                                "sound failed: %s", exc)
+            try:
+                self._drop_unneeded_loads(budget=max(0, int(getattr(
+                    self.cfg, "unneeded_loads_max_per_pass", 0) or 0)))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("held curator: torrents nothing needs: %s", exc)
         refreshed = 0
         now = time.time()
         discard_live = bool(
@@ -21019,6 +21449,10 @@ class Orchestrator:
          "How many unwanted held downloads may be deleted per curator pass, oldest first."),
         ("lidarr.held_sound_discard_max_per_pass", "lidarr", "held_sound_discard_max_per_pass", "Delete copies told by their sound: max / pass", "int", 0,
          "Held downloads whose every song the library plays already, by the fingerprint and the length, whatever the folder is called: each file is a copy (as good or worse) or a live take, remix or edit nothing wants, and none is a song Lidarr misses, a better file, or unknown. 0 = delete nothing, only say 'would remove' in the log."),
+        ("lidarr.unneeded_loads_max_per_pass", "lidarr", "unneeded_loads_max_per_pass", "Remove loading torrents nothing needs: max / pass", "int", 0,
+         "Torrents still loading whose release was rejected since, or whose album is complete by now, removed with their data in one pass. 0 = only say so in the log."),
+        ("lidarr.set_aside_return_max_per_pass", "lidarr", "set_aside_return_max_per_pass", "Bring an album's own songs back from .set_aside: max / pass", "int", 0,
+         "Albums per library audit that get files back which were set aside although they are their own missing songs, by the sound. 0 = only say so in the log."),
         ("lidarr.held_auto_discard_library_max_per_pass", "lidarr", "held_auto_discard_library_max_per_pass", "Delete library copies: max / pass", "int", 10,
          "Of those, held downloads of an album the library has: deleted when no file is better than the library's file of that song (same title and variant, length within 3 s; Lidarr's quality profile), and when that cannot be judged, when the folder as a whole is no better (format, channels, bit depth, sample rate); compilations and best-ofs go without that check. One with a better file stays as an upgrade (owner, 1 and 5 Nov 2026). Each is a Lidarr import preview; 0 turns this part off."),
         ("lidarr.assembly_interval_seconds", "lidarr", "assembly_interval_seconds", "Assembly: interval (s)", "int", 1800,
@@ -21263,6 +21697,8 @@ class Orchestrator:
             "lidarr.held_auto_discard_max_per_pass",
             "lidarr.held_auto_discard_library_max_per_pass",
             "lidarr.held_sound_discard_max_per_pass",
+            "lidarr.unneeded_loads_max_per_pass",
+            "lidarr.set_aside_return_max_per_pass",
             "lidarr.assembly_interval_seconds",
             "lidarr.assembly_max_albums_per_pass",
             "lidarr.assembly_hunt_per_pass",

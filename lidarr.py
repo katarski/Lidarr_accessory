@@ -1342,6 +1342,18 @@ class LidarrClient:
         except (TypeError, ValueError):
             return None
 
+    def grabbed_for(self, download_id: str) -> Optional[Set[int]]:
+        """The albums Lidarr's history says this download (a torrent's
+        infohash) was ever grabbed for; None when it could not be asked. The
+        queue names one album of a discography, or the last one."""
+        try:
+            d = self._get("/api/v1/history", downloadId=str(download_id).upper(),
+                          eventType=1, page=1, pageSize=500)
+            return {int(r["albumId"]) for r in d["records"] if r.get("albumId")}
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("grabbed_for(%s) failed: %s", download_id, exc)
+            return None
+
     def trackfile_qualities(self, ids) -> Dict[int, int]:
         """{track file id: quality id} for the library files with these ids.
         {} when there is nothing to ask or Lidarr could not be asked (a

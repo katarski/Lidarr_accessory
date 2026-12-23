@@ -48,6 +48,7 @@ class Song:
     album: str
     path: str
     seconds: float                      # Lidarr's length, of the song
+    album_id: int = 0
 
 
 @dataclass(frozen=True)
@@ -55,6 +56,7 @@ class Heard:
     path: str
     kind: str
     what: str = ""                      # the album it is on, or what it is
+    album_id: int = 0                   # that album's id, of a copy or better
 
 
 def version_words(*titles: Any) -> Set[str]:
@@ -130,7 +132,7 @@ def judge(
             if (theirs and abs(theirs[0] - mine[0]) <= SAME_LENGTH
                     and same_recording(sound, fingerprint(s.path))):
                 out.append(Heard(f.path, "better" if is_better(mine, theirs)
-                                 else "copy", s.album))
+                                 else "copy", s.album, s.album_id))
                 break
         else:
             title = str(got.get("title") or "")
@@ -147,6 +149,15 @@ def spare(heard: Sequence[Heard]) -> bool:
     """Whether nothing in the folder is of use (see the module's head)."""
     kinds = Counter(h.kind for h in heard)
     return bool(kinds["copy"]) and set(kinds) <= {"copy", "version"}
+
+
+def another_record(heard: Sequence[Heard], album_id: int) -> bool:
+    """Whether these files, fetched for album `album_id`, are another record:
+    each is known, none is a song Lidarr misses, some are songs of other
+    albums the library plays, and none a song of that one."""
+    return bool(heard) and not any(
+        h.kind in ("gap", "unknown") or h.album_id == int(album_id)
+        for h in heard) and any(h.kind in ("copy", "better") for h in heard)
 
 
 def said(heard: Sequence[Heard]) -> str:
