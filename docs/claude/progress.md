@@ -12,6 +12,13 @@ Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest fir
 - To build: a torrent that finished and whose files the pipeline itself changed or took out leaves qBittorrent WITHOUT its data (`delete_files=False`); the folder stays for the later passes and must still be found, harvested and cleaned up without a
   torrent (check: `lifecycle`, `cue-qbt`, reconcile, held curator, purge-imported, hand-added torrents). Never for a torrent still downloading, never for another category, never when the files are missing for another reason (disk or share away: then many
   torrents at once, or the folder itself is gone: say it on the page, remove nothing). First as a dry run that names the five.
+- 08:35 Dan: "the torrent leaves qBittorrent and the remaining songs stay on disk for later - when are they deleted?" Told: by `purge_imported` (every 30 min) once every album in the folder is complete in the library and no file would improve it, and by the
+  harvest's purge what no album wants; no time limit. A limit in days only if he names one.
+- 08:37 Dan: "jagged little pill needs ththe broadway cast, not the real album. I assume the system will eba ble to distinguish and only look for the broaway album". Read: album 13328 (cast recording 2019) 0 of 23; the 1995 album 30 of 30, the acoustic one 13 of 13.
+  Until 12-22 it did NOT tell them apart: 12-20 14:02 the 25th Anniversary edition was taken for it (15 of 23 titles), 12-20 and 12-21 its songs and the 2025 SACD's were filed as the cast recording; the audit found that itself on 12-22 05:01 (31 files, all
+  recordings of the 1995 album) and set them aside. Filing refuses it since bughunt9 ("fits the gap, but as well 'Jagged Little Pill', which the library holds complete -- not taken"); the search since bughunt10, live 12-23 08:27 (0b23cfa).
+- **Also to build (part 2 of 311):** the two wrong downloads (SACD 399 MB, 25th Anniversary 310 MB) stay for good, because `dedup` says "matches 3 albums by that name -- 1 still incomplete, so NOT treating it as owned". The purge has to ask what the filing asks
+  already: the files are recordings of an album the library holds complete (AcoustID, title and length) and fit no gap = a copy = may go. Then look at the first search for the cast recording after 08:27 in the log: only releases that name it.
 
 ## 2026-12-22 19:31 Deployed 18:54: guard-20261222-bughunt9 (62ccd6c); first pass clean
 
