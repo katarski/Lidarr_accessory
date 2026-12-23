@@ -2,6 +2,11 @@
 
 Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest first, unchanged. Commit ids are DANIEL's or the scratch clone's as each entry says.
 
+## 2026-12-23 10:19 First pass with the lossless guard and 5 repairs a pass: nothing lost
+- 09:40-10:17, 846 artists: 24 handled (re-linked: Alaska y Dinarama 1, Ash 1977 2, Avril Lavigne Love Sux 11, B.B. King My Kind of Blues 3, Barbara Pravi La Pieva 12), 0 failed. Audio files 111,857 before and after, 0 names gone, lossless 78,262 before and after, NOW LOSSY 0.
+- "FELL, NOT MEANT" for 28068 (Will Smith, Big Willie Style, 16 -> 13) and 47373 (Safri Duo, Sweet Freedom, 4 -> 1) was the moment of the count: both 16 of 16 and 4 of 4 a minute later. **Open, small:** Lidarr writes the tags of these two albums again and again
+  (trackFileRetagged, up to 48 a clock hour since 22 Dec 03:00; each time the files count as new for a moment). Sweet Freedom has the release year 0001. Cause not looked into: which tag never matches, and what starts the refresh.
+
 ## 2026-12-23 09:38 RULE (Dan): "this should never happen. Lossless takes precedence" -- no import puts a file over a better one (main b651049)
 - **Fault:** a ManualImport deletes the file a track has whatever its quality (Lidarr has no recycle bin). Lidarr's own "Not an upgrade" stays unsaid when it turns a folder down as a whole ("Has unmatched tracks"),
   and `_folder_fully_owned` then says "would be imported". 08:46 today: 22 MP3s out of a Barry Manilow discography over the 18 FLACs of a complete album (The Greatest Songs of the Seventies). Found by the count
