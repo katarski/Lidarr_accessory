@@ -14431,15 +14431,19 @@ class Orchestrator:
         A word of the gap that the other album has not speaks for the gap:
         'Jagged Little Pill (Broadway Cast)' stays."""
         title = self._GENRE_PREFIX_RE.sub("", title)
-        have, titles = set(titlematch.words(title)), self._artist_album_titles(artist_id)
+        have = set(titlematch.words(title))
         for t in self._artist_album_titles(artist_id, complete=True):
+            # Without the more specific ones first: to find those reads every
+            # title of the artist, 0.5 s a release for one with 169 albums.
+            if titlematch.album_naming(title, t, artist) != "named":
+                continue
             own = set(titlematch.words(gap)) - set(titlematch.words(t))
             if any(w in have and len(w) > 1 and not titlematch.is_decor(w)
                    and w not in self._TITLE_STOPWORDS for w in own):
                 continue
             if titlematch.album_naming(
-                    title, t, artist,
-                    titlematch.more_specific_albums(t, titles)) == "named":
+                    title, t, artist, titlematch.more_specific_albums(
+                        t, self._artist_album_titles(artist_id))) == "named":
                 return t
         return ""
 

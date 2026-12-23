@@ -10,9 +10,11 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import orchestrator  # noqa: E402
 from tests.test_release_memory import _Lidarr, _Qbt, _orch, _rel  # noqa: E402
 
 A = "Alanis Morissette"
@@ -83,6 +85,21 @@ class OwnedAlbumNamed(unittest.TestCase):
                   "Little Pill - 1995-2020 [FLAC]", "g2", artistName=A)],
             A, [(CAST, 23, 13328)], [], artist_id=27)
         self.assertEqual(len(got), 1)
+
+    def test_every_title_of_the_artist_is_read_only_for_a_release_that_names_one(self):
+        """0.5 s a release for an artist with 169 albums, if for each."""
+        with mock.patch.object(orchestrator.titlematch, "more_specific_albums",
+                               return_value=[]) as f:
+            for title, n in ((OWNED[0], 1), ("Alanis Morissette - Jagged Pills", 0)):
+                self.assertEqual(bool(self.o._names_owned_album(A, 27, title, CAST)), bool(n))
+                self.assertEqual(f.call_count, n, title)
+                f.reset_mock()
+
+    def test_a_more_specific_complete_album_is_not_the_general_one(self):
+        self.albums = [(1, "Dusty", 12, 12), (2, "Dusty in Memphis", 5, 11),
+                       (3, "Ooooooweeee!!!", 0, 12)]
+        self.assertEqual(self.o._names_owned_album(
+            "Dusty Springfield", 27, "Dusty Springfield - Dusty - In Memphis", "Ooooooweeee!!!"), "")
 
     def test_a_lidarr_that_does_not_answer_drops_nothing(self):
         self.li.list_albums_for_artist = lambda aid: None
