@@ -2,6 +2,17 @@
 
 Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest first, unchanged. Commit ids are DANIEL's or the scratch clone's as each entry says.
 
+## 2026-12-23 08:29 OPEN, order 311 (Dan, 08:24): torrents in qBittorrent whose files are gone
+- Dan: "add to cue_pipeline. qbittorrent has torrents where files are deleted. at some ponint track why the torrent is still present"
+- Read only, 08:25-08:29: 5 of 52 torrents are in the state missingFiles, all of category lidarr, finished 12-20 and 12-21: three albums (two editions of one), two discographies.
+- Why the files are gone: the pipeline works inside the torrent's own folder. It turned 13 .dsf into 12 .flac, cut one .flac + .cue into 13 .flac, and took songs out of the others (26 of 29, 1 of 273 and 27 of 344 .mp3 are left). qBittorrent
+  misses its originals and stops the torrent.
+- Why the torrent stays: `lifecycle: NOT removing ... is not an album the library holds complete; keeping data for a later pass` (06:50:33). Torrent and files are only removed together, so while anything in the folder may still be wanted, the torrent stays
+  too, though it can never seed or be checked again.
+- To build: a torrent that finished and whose files the pipeline itself changed or took out leaves qBittorrent WITHOUT its data (`delete_files=False`); the folder stays for the later passes and must still be found, harvested and cleaned up without a
+  torrent (check: `lifecycle`, `cue-qbt`, reconcile, held curator, purge-imported, hand-added torrents). Never for a torrent still downloading, never for another category, never when the files are missing for another reason (disk or share away: then many
+  torrents at once, or the folder itself is gone: say it on the page, remove nothing). First as a dry run that names the five.
+
 ## 2026-12-22 19:31 Deployed 18:54: guard-20261222-bughunt9 (62ccd6c); first pass clean
 
 - New audit step `_lossless_under_another_number`: a song that plays a lossy file gets the lossless one of the same album that carries another number or lies in another disc folder; title with version, length and sound must agree; one album per pass. 172 songs in 21 albums will change (replay and live dry run), 62 stay as they are on purpose.
