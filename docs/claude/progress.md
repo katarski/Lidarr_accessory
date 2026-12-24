@@ -2,7 +2,7 @@
 
 Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest first, unchanged. Commit ids are DANIEL's or the scratch clone's as each entry says.
 
-## 2026-12-24 05:10 Branch scout311b, NOT live: a lossless download is no longer thrown away over lossy songs
+## 2026-12-24 05:10 (LIVE 06:05) scout311b: a lossless download is no longer thrown away over lossy songs
 - **Found by the check of the first night** (settings of order 311 on since 12-23 13:38; count 12:11 -> 12-24 04:58: NOW LOSSY 0, lossless 78,263 -> 78,292, no album fell). Three faults, one repair each, all in `orchestrator.py`:
 - **A, a wanted download lost:** the lossless search fetched The Grand Circle (album 6654, ten MP3s) as APE + .cue; 5 s after it was loaded the splitter deleted it ("Already in Lidarr library (10/10 tracks present)"). The question before the split was only
   "is the album complete". Now `_image_over_lossy`: a lossless image over a lossy file is split; songs that check out are left to the cueless sweep, held and filed song by song beside the lossy ones (`_file_lossless_songs`), never imported over them; songs that
@@ -11,7 +11,10 @@ Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest fir
   Now a folder with a lossless song the library has lossy stays.
 - **C, work for nothing:** The Double Album CD1 was listened to 113 times in 12 h for one song that fits no track by its length. Now tried once, again after the hearing's own time limit or when the folder changes.
 - Tests: `tests/test_lossless_image.py` (7), two in `test_held_auto_discard.py`, one in `test_by_sound.py`; five of the ten fail on e735dfc, the other five guard what must stay. Whole suite 1,181 OK.
-- **Until it is live** `lossless_search` is 0 (set 12-24 05:02; it was 3). `held_sound` and `unneeded` are 0.
+- **Live since 06:05:15** (image `guard-20261224-scout311b`, main 242c745; suite on Park 1,181 of 1,181 at 05:59); `lossless_search` back on 3 at 06:06 (it was 0 from 05:02). `held_sound` and `unneeded` stay 0. Undo: `NOWAIT=1 dep8.sh e735dfc guard-20261224-undo`.
+- **The Grand Circle is searched for again:** its `tried`, `had` and `grabs` in `lossless_wanted.json` were cleared 06:10, because it was our own fault that threw its lossless copy away (without that not before 2027-01-06). All other entries unchanged; copy `lossless_wanted.json.bak-20261224`.
+- 05:37-05:57 the container could not reach Park and Lidarr timed out: Park itself was out of memory then (another machine's build), cured 05:58. Not a fault of the pipeline.
+- **Open:** the older clean-up by name (rule of 1 Nov) and the newer list by sound contradict each other: the older one took folders the list called "stays until he says". No library file was touched.
 - Not repaired, only seen: a lossless grab of a live album or compilation can still go by its name before the sound step has heard it.
 
 ## 2026-12-23 10:19 First pass with the lossless guard and 5 repairs a pass: nothing lost
