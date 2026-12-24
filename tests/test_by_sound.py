@@ -201,6 +201,26 @@ class HeldBySound(_Held):
             self.assertEqual(self.asked.count(k), 1, k)
         self.assertEqual(self.discarded, [])
 
+    def test_a_song_that_cannot_be_filed_is_tried_once(self):
+        """'The Double Album' CD1: 113 times in 12 hours, one of two a pass."""
+        self.o.cfg.lossless_files_max_per_pass = 1
+        self.row("x")
+        self.o._held_by_sound = lambda it, folder: self.asked.append(folder.name) or [
+            B.Heard("x", "better", "Outland", 1, True, 2, "/m/x.mp3")]
+        left = [2]                        # songs that can be filed, one a pass
+
+        def file_it(folder, heard, budget):
+            if not budget[0] or not left[0]:
+                return 0
+            left[0] -= 1
+            budget[0] -= 1
+            return 1
+        self.o._file_lossless_songs = file_it
+        for _ in range(6):
+            self.run_pass(budget=0)
+        self.assertEqual((left, len(self.asked)), ([0], 3))
+        self.assertEqual(self.discarded, [])
+
     def test_it_is_heard_again_when_the_folder_changed(self):
         self.verdict = {"x": ["gap"]}
         d = self.row("x")

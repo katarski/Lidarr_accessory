@@ -279,6 +279,9 @@ These are load-bearing. Most exist because something went wrong once.
   library has lossy: the file is copied beside the lossy one, read and heard
   again, then linked; the audit puts the lossy one aside afterwards
   (`lossless_files_max_per_pass`). Lidarr's own import would delete first.
+  A lossless disc image (.ape/.flac + .cue) of an album the library has complete
+  but lossy is split and goes the same way instead of being deleted as "already
+  in the library"; the clean-up by name leaves a folder that has such a song.
 - **A held download is judged by its sound, not by its name** (`by_sound.py`):
   each file is a copy of a song the library plays, a better one, one Lidarr
   misses, a live take / remix / edit nothing wants, another known song, or

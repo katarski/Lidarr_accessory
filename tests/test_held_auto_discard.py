@@ -149,6 +149,30 @@ class AutoDiscard(_Held):
         self.assertEqual(sorted(self.discarded), ["Fats", "Moby - Alice CDS"])
         self.assertEqual(self.left(), [])
 
+    def test_a_lossless_song_the_library_has_lossy_keeps_it(self):
+        """'The Double Album' CD1 was "1 of them better here" by its sound and
+        went by its name six minutes later (24 Dec 2026)."""
+        d = self.row("Moby - Alice CDS")
+        e = next(iter(self.store.list()))
+
+        def heard(**k):
+            self.store.update(e["id"], sound=dict(
+                {"sig": SH.folder_signature(str(d)), "at": time.time(),
+                 "spare": False, "why": "", "lossless": 1}, **k))
+        heard()
+        self.assertEqual(self.run_pass(), 0)
+        self.assertEqual(self.left(), ["Moby - Alice CDS"])
+        heard(sig="as it was before")                   # says nothing of it now
+        self.assertEqual(self.run_pass(), 1)
+
+    def test_what_the_sound_finds_no_lossless_song_in_goes_as_before(self):
+        d = self.row("Moby - Alice CDS")
+        e = next(iter(self.store.list()))
+        self.store.update(e["id"], sound={
+            "sig": SH.folder_signature(str(d)), "at": time.time(),
+            "spare": False, "why": "", "lossless": 0})
+        self.assertEqual(self.run_pass(), 1)
+
     def test_an_album_lidarr_monitors_and_misses_is_never_discarded(self):
         self.row("Kind", artist="Miles Davis", album="Kind of Blue (CD 1)")
         self.assertEqual(self.run_pass(), 0)
