@@ -1442,6 +1442,7 @@ class Orchestrator:
         #   2. New download for an album the user already has.
         # In both cases there's no reason to split again; just erase the
         # source folder and move on.
+        over_lossy = False
         if self.cfg.pre_check_lidarr_library:
             # A disc holding several albums, all of which we already have.
             # Skip the split; never delete here -- the disc belongs to a box
@@ -1467,7 +1468,14 @@ class Orchestrator:
                 )
                 return None
             matched = self._already_in_library(cue)
-            if matched:
+            over_lossy = bool(matched) and self._image_over_lossy(
+                matched, cue, audio_path)
+            if over_lossy:
+                logger.info(
+                    "%s / %s is in the library, but with lossy files, and this "
+                    "image is lossless -- split and held, filed song by song",
+                    cue.performer, cue.title)
+            elif matched:
                 artist_name = cue.performer or ""
                 album_name = cue.title or ""
                 stats = matched.get("statistics") or {}
@@ -1664,6 +1672,13 @@ class Orchestrator:
                     "%s: not every split track checks out (%s) -- the disc "
                     "image and .cue are kept", cue_path.name,
                     ", ".join(bad[:5]))
+                if over_lossy:       # never imported over the library's files
+                    self._clean_staging_dir(staging_dir)
+                    self._skip_seen.add(cue_path)
+                    self._record(cue_path, outcome="failed", pre_split=False,
+                                 reason="not every split track checks out",
+                                 artist=cue.performer, album=cue.title)
+                    return None
             else:
                 logger.info(
                     "%s: all %d split tracks check out -- deleting the disc "
@@ -1692,6 +1707,13 @@ class Orchestrator:
                         " once %s %s split" % (", ".join(sorted(set(waiting))),
                                               "is" if len(set(waiting)) == 1 else "are")
                         if waiting else "")
+                    self._skip_seen.add(cue_path)
+                    return None
+                if over_lossy:
+                    # Left as a refused import leaves them: the cueless sweep
+                    # holds the folder, and its songs are filed beside the
+                    # lossy ones (_file_lossless_songs). Lidarr's import would
+                    # delete those first.
                     self._skip_seen.add(cue_path)
                     return None
 
@@ -19769,6 +19791,14 @@ class Orchestrator:
             if not self._held_download_finished(folder):
                 stay("still downloading (or qBittorrent did not answer)")
                 continue
+            heard = it.get("sound")
+            if (isinstance(heard, dict) and heard.get("sig") == sig
+                    and int(heard.get("lossless") or 0) > 0):
+                # 'The Double Album' CD1 was "1 of them better here" at 01:45
+                # and deleted by its name at 01:51 (24 Dec 2026).
+                stay("by its sound: %d lossless song(s) the library has lossy"
+                     % int(heard["lossless"]))
+                continue
             if unknown:
                 # Asked again now: an identity found since (the row, the
                 # folder name, the tags) means the summary is behind -- the
@@ -20030,7 +20060,8 @@ class Orchestrator:
             was = it.get("sound") if isinstance(it.get("sound"), dict) else {}
             fresh = (was.get("sig") == sig
                      and time.time() - float(was.get("at") or 0) < self._HEARD_TTL
-                     and not (was.get("lossless") and filing[0] > 0))
+                     and not (was.get("lossless") and not was.get("tried")
+                              and filing[0] > 0))
             if fresh and not was.get("spare"):
                 continue
             if fresh and budget <= 0 and time.time() - float(was.get("said") or 0) < 86400:
@@ -20054,7 +20085,12 @@ class Orchestrator:
                 store.update(it["id"], sound=was)
                 self._note_wrong_record(folder, heard)
                 if was["lossless"]:
-                    self._file_lossless_songs(folder, heard, filing)
+                    could = filing[0] > 0
+                    if not self._file_lossless_songs(folder, heard, filing) and could:
+                        # None fits (another length than the song): 'The Double
+                        # Album' CD1 was listened to 113 times in 12 hours.
+                        was["tried"] = True
+                        store.update(it["id"], sound=was)
                 if not was["spare"]:
                     logger.info("held by sound: %s stays -- %s", folder.name, was["why"])
                     continue
@@ -22728,6 +22764,28 @@ class Orchestrator:
                 return None
             recs.append(r)
         return recs
+
+    def _image_over_lossy(self, album: Dict[str, Any], cue: Cue,
+                          audio_path: Path) -> bool:
+        """Whether this disc image is lossless and the library has a song of
+        the (complete) album from a lossy file. The lossless search fetched
+        'The Grand Circle' as APE + .cue for ten MP3s on 23 Dec 2026, and it
+        was deleted unsplit as "already in Lidarr library". No answer from
+        Lidarr, or a sheet with more songs than the album, is no: what was
+        done before stays."""
+        import by_sound
+        total = int((album.get("statistics") or {}).get("totalTrackCount") or 0)
+        if total and len(cue.tracks or []) > total:
+            return False
+        media = self.lidarr.album_trackfile_media(album.get("id")) or []
+        if not any(q and not q.lower().startswith(self._LOSSLESS_QUALITY_PREFIXES)
+                   for _c, q in media):
+            return False
+        images = (getattr(self, "_image_set", None) or {}).get(audio_path) or [audio_path]
+        # DTS in a .wav is a lossy sound in a lossless coat.
+        return all((by_sound.media(str(p)) or (0, False))[1]
+                   and not (p.suffix.lower() == ".wav" and self._wav_dts_data_range(p))
+                   for p in images)
 
     def _already_in_library(self, cue: Cue) -> Optional[Dict[str, Any]]:
         """CUE-based wrapper around _album_already_in_library()."""

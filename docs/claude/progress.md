@@ -2,6 +2,18 @@
 
 Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest first, unchanged. Commit ids are DANIEL's or the scratch clone's as each entry says.
 
+## 2026-12-24 05:10 Branch scout311b, NOT live: a lossless download is no longer thrown away over lossy songs
+- **Found by the check of the first night** (settings of order 311 on since 12-23 13:38; count 12:11 -> 12-24 04:58: NOW LOSSY 0, lossless 78,263 -> 78,292, no album fell). Three faults, one repair each, all in `orchestrator.py`:
+- **A, a wanted download lost:** the lossless search fetched The Grand Circle (album 6654, ten MP3s) as APE + .cue; 5 s after it was loaded the splitter deleted it ("Already in Lidarr library (10/10 tracks present)"). The question before the split was only
+  "is the album complete". Now `_image_over_lossy`: a lossless image over a lossy file is split; songs that check out are left to the cueless sweep, held and filed song by song beside the lossy ones (`_file_lossless_songs`), never imported over them; songs that
+  do not check out go and the image stays.
+- **B, two verdicts on one folder:** the clean-up by name (`_auto_discard_held_unwanted`) did not read what the clean-up by sound had just found. Safri Duo and The Double Album CD1 went minutes after "stays, better here". No song lost: all were filed in FLAC before.
+  Now a folder with a lossless song the library has lossy stays.
+- **C, work for nothing:** The Double Album CD1 was listened to 113 times in 12 h for one song that fits no track by its length. Now tried once, again after the hearing's own time limit or when the folder changes.
+- Tests: `tests/test_lossless_image.py` (7), two in `test_held_auto_discard.py`, one in `test_by_sound.py`; five of the ten fail on e735dfc, the other five guard what must stay. Whole suite 1,181 OK.
+- **Until it is live** `lossless_search` is 0 (set 12-24 05:02; it was 3). `held_sound` and `unneeded` are 0.
+- Not repaired, only seen: a lossless grab of a live album or compilation can still go by its name before the sound step has heard it.
+
 ## 2026-12-23 10:19 First pass with the lossless guard and 5 repairs a pass: nothing lost
 - 09:40-10:17, 846 artists: 24 handled (re-linked: Alaska y Dinarama 1, Ash 1977 2, Avril Lavigne Love Sux 11, B.B. King My Kind of Blues 3, Barbara Pravi La Pieva 12), 0 failed. Audio files 111,857 before and after, 0 names gone, lossless 78,262 before and after, NOW LOSSY 0.
 - "FELL, NOT MEANT" for 28068 (Will Smith, Big Willie Style, 16 -> 13) and 47373 (Safri Duo, Sweet Freedom, 4 -> 1) was the moment of the count: both 16 of 16 and 4 of 4 a minute later. **Open, small:** Lidarr writes the tags of these two albums again and again
