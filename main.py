@@ -110,6 +110,7 @@ def apply_env_overrides(cfg: Dict[str, Any]) -> Dict[str, Any]:
     # GPU gate (llm_gate.py): the LLM is only asked while the GPU is idle,
     # read from Home Assistant's sensors for the PC that runs Ollama.
     put("ollama", "gpu_gate", "LLM_GPU_GATE", _as_bool)
+    put("ollama", "shared_card", "LLM_SHARED_CARD", _as_bool)
     put("ollama", "ha_url", "HA_URL")
     put("ollama", "ha_token", "HA_TOKEN")
     put("ollama", "gpu_load_entity", "GPU_LOAD_ENTITY")

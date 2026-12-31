@@ -204,6 +204,14 @@ ollama:
   gpu_memory_entity: sensor.daniel_gpu_memory   # attribute `free` in MB
   voice_switch_entity: input_boolean.voice_use_daniel
   gpu_busy_load_pct: 50
+  # true = base_url is the assistant's own model on a small card that stays
+  # loaded (llm_gate.SharedCardGate). Ask only while nobody talks to it, with
+  # the same num_ctx, never load or unload it, and drop a question the moment
+  # somebody speaks. gpu_gate and the gpu_* entities above are then unused.
+  shared_card: false            # env LLM_SHARED_CARD
+  satellite_entity: assist_satellite.assist_microphone
+  agent_entities: conversation.assist_router,conversation.ollama_park
+  quiet_seconds: 60             # since the assistant's last turn
   api_key: ''
 logging:
   level: INFO

@@ -36,17 +36,25 @@ anything) as soon as something else wants the GPU. It exits with the lease.
 
 With no Home Assistant configured the gate only checks Ollama itself: reachable,
 and no other model resident.
+
+`ollama.shared_card: true` selects SharedCardGate instead, for a model that
+belongs to Home Assistant's assistant and stays loaded for good (Park's Arc
+A310). There the pipeline is a guest: see that class.
 """
 
 from __future__ import annotations
 
+import http.client
+import json
 import logging
 import math
+import socket
 import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import List, Optional
+from urllib.parse import urlsplit
 
 import requests
 
@@ -107,6 +115,8 @@ class Verdict:
 
 
 class GpuGate:
+    shared = False          # True: a guest on the assistant's card (SharedCardGate)
+
     def __init__(
         self,
         ollama_base: str,
@@ -379,6 +389,186 @@ class GpuGate:
                 return
 
 
+class Interrupted(Exception):
+    """The question was called back because the assistant needs the card."""
+
+
+class _Reply:
+    """The little of requests.Response that the client reads."""
+
+    def __init__(self, status: int, body: bytes):
+        self.status_code = status
+        self.ok = status < 400
+        self.text = body.decode("utf-8", "replace")
+
+    def json(self):
+        return json.loads(self.text)
+
+    def raise_for_status(self) -> None:
+        if not self.ok:
+            err = requests.HTTPError("HTTP %d: %s" % (self.status_code, self.text[:200]))
+            err.response = self
+            raise err
+
+
+class SharedCardGate(GpuGate):
+    """
+    The model belongs to Home Assistant's assistant, on a card with room for
+    nothing else and one request at a time. The pipeline is a guest on it:
+
+      Ollama not answering, another model loaded .. CLOSED
+      the model is not loaded ..................... CLOSED  never loaded from here
+      loaded with another context window .......... CLOSED  asking would reload it
+      somebody speaks, or the assistant was used
+        less than `quiet_seconds` ago ............. CLOSED
+      Home Assistant configured, state unreadable . CLOSED  unknown is not quiet
+      Home Assistant not answering ................ OPEN    nobody can be speaking
+      otherwise ................................... OPEN
+
+    A question under way is dropped the moment somebody speaks (`post`), and is
+    asked again on the next pass. Nothing is ever loaded or unloaded from here,
+    so there is no lease and no watcher for one.
+    """
+
+    shared = True
+
+    def __init__(self, ollama_base: str, model: str, *, num_ctx: int = 16384,
+                 satellite_entity: str = "assist_satellite.assist_microphone",
+                 agent_entities=("conversation.assist_router", "conversation.ollama_park"),
+                 quiet_seconds: float = 60.0, poll_seconds: float = 0.5, **kw):
+        kw.setdefault("recheck_seconds", 1.0)
+        super().__init__(ollama_base, model, **kw)
+        self.num_ctx = int(num_ctx)
+        self.satellite_entity = satellite_entity
+        self.agent_entities = tuple(e for e in agent_entities if e)
+        self.quiet = float(quiet_seconds)
+        self.poll = float(poll_seconds)
+
+    @staticmethod
+    def _age(stamp) -> Optional[float]:
+        try:
+            dt = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return (datetime.now(timezone.utc) - dt).total_seconds()
+        except (TypeError, ValueError):
+            return None
+
+    def _decide(self, now: float) -> Verdict:
+        ps = self._ollama_ps()
+        if ps is None:
+            return Verdict(False, "Ollama at %s is not answering" % self.ollama_base,
+                           "asleep")
+        others = [_model_name(m) or "?" for m in ps
+                  if not same_model(_model_name(m), self.model)]
+        if others:
+            return Verdict(False, "another model is on the card (%s)" % ", ".join(others),
+                           "other_model")
+        if not ps:
+            return Verdict(False, "the assistant's model is not loaded, and it is not "
+                           "ours to load", "not_loaded")
+        ctx = int(ps[0].get("context_length") or 0)
+        expires = _seconds_until(ps[0].get("expires_at"))
+        base = dict(resident=True, ctx=ctx,
+                    expires_in=math.inf if expires > _FOREVER_SECONDS else expires)
+        if ctx != self.num_ctx:
+            return Verdict(False, "the assistant's model runs with a window of %d, ours "
+                           "is set to %d; both must be the same" % (ctx, self.num_ctx),
+                           "window", **base)
+        if not self.ha_url:
+            return Verdict(True, "no Home Assistant configured", "no_ha", **base)
+        ha_on, sat = self._ha_state(self.satellite_entity)
+        if not ha_on:
+            return Verdict(True, "Home Assistant is off, nobody is asking", "ha_off", **base)
+        base["ha_on"] = True
+        if not sat:
+            return Verdict(False, "cannot read %s" % self.satellite_entity,
+                           "no_reading", **base)
+        # An unavailable microphone cannot be speaking; the agents' own times
+        # below still cover a typed question.
+        if sat.get("state") not in ("idle", "unavailable"):
+            return Verdict(False, "somebody is talking to the assistant", "voice", **base)
+        ages = []
+        if sat.get("state") == "idle":
+            ages.append(self._age(sat.get("last_changed")))
+        for ent in self.agent_entities:     # an agent's state is the time of its last turn
+            _, st = self._ha_state(ent)
+            ages.append(self._age((st or {}).get("state")))
+        ages = [a for a in ages if a is not None]
+        if not ages:
+            return Verdict(False, "cannot read when the assistant was last used",
+                           "no_reading", **base)
+        if min(ages) < self.quiet:
+            return Verdict(False, "the assistant was used %.0f s ago" % max(0.0, min(ages)),
+                           "voice", **base)
+        return Verdict(True, "the assistant is quiet", "idle", **base)
+
+    def end(self, loaded_by_us: bool, ha_on: bool) -> None:
+        with self._lock:
+            self._inflight = max(0, self._inflight - 1)
+            self._last_end = time.monotonic()
+
+    def unload(self) -> bool:
+        return False
+
+    def _speaking(self) -> bool:
+        """Somebody started to talk. Unreadable is not a reason to drop work."""
+        ha_on, sat = self._ha_state(self.satellite_entity)
+        return bool(ha_on and sat and sat.get("state")
+                    not in (None, "idle", "unavailable", "unknown"))
+
+    def post(self, url: str, payload: dict, timeout) -> _Reply:
+        """
+        One question that can be called back. requests cannot be interrupted
+        while it waits for the answer, so this holds the socket itself: closing
+        it makes Ollama stop the work and take the next request.
+        """
+        connect, read = timeout
+        u = urlsplit(url)
+        kind = (http.client.HTTPSConnection if u.scheme == "https"
+                else http.client.HTTPConnection)
+        conn = kind(u.hostname, u.port, timeout=connect)
+        try:
+            conn.connect()
+        except OSError as exc:
+            conn.close()
+            raise requests.exceptions.ConnectTimeout(str(exc)) from exc
+        conn.sock.settimeout(read)
+        sock = conn.sock                    # http.client forgets it on "Connection: close"
+        done, called_back = threading.Event(), threading.Event()
+
+        def listen() -> None:
+            while not done.wait(self.poll):
+                if self._speaking() and not done.is_set():
+                    called_back.set()
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                    return
+
+        if self.ha_url:
+            threading.Thread(target=listen, daemon=True, name="llm-call-back").start()
+        try:
+            conn.request("POST", u.path or "/", body=json.dumps(payload).encode("utf-8"),
+                         headers={"Content-Type": "application/json", "Connection": "close"})
+            r = conn.getresponse()
+            body = r.read()
+            status = r.status
+        except socket.timeout as exc:
+            raise requests.exceptions.ReadTimeout(str(exc)) from exc
+        except (OSError, http.client.HTTPException) as exc:
+            if called_back.is_set():
+                raise Interrupted() from exc
+            raise requests.exceptions.ConnectionError(str(exc)) from exc
+        finally:
+            done.set()
+            conn.close()
+        if called_back.is_set():
+            raise Interrupted()
+        return _Reply(status, body)
+
+
 # ---------- building the client ------------------------------------------
 
 _CLOUD_PROVIDERS = ("openai", "gemini", "cloud", "openai-compatible")
@@ -423,7 +613,20 @@ def build_llm(ocfg: dict):
     model = ocfg.get("model", "")
     keep_alive = ocfg.get("keep_alive", 600)
     gate = None
-    if _as_bool(ocfg.get("gpu_gate"), True):
+    if _as_bool(ocfg.get("shared_card"), False):
+        gate = SharedCardGate(
+            base_url, model,
+            num_ctx=int(ocfg.get("num_ctx", 16384)),
+            ha_url=str(ocfg.get("ha_url") or ""),
+            ha_token=str(ocfg.get("ha_token") or ""),
+            satellite_entity=str(ocfg.get("satellite_entity")
+                                 or "assist_satellite.assist_microphone"),
+            agent_entities=[e.strip() for e in str(
+                ocfg.get("agent_entities")
+                or "conversation.assist_router,conversation.ollama_park").split(",")],
+            quiet_seconds=float(ocfg.get("quiet_seconds", 60)),
+        )
+    elif _as_bool(ocfg.get("gpu_gate"), True):
         gate = GpuGate(
             base_url, model,
             ha_url=str(ocfg.get("ha_url") or ""),
@@ -453,5 +656,6 @@ def build_llm(ocfg: dict):
     )
     label = "Ollama (%s, model=%s, num_ctx=%s%s)" % (
         base_url, model, client.num_ctx,
-        ", GPU gate via %s" % (gate.ha_url or "Ollama only") if gate else "")
+        ", %s via %s" % ("guest on the assistant's card" if gate.shared else "GPU gate",
+                         gate.ha_url or "Ollama only") if gate else "")
     return client, label

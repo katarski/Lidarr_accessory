@@ -32,6 +32,7 @@ from typing import List, Optional
 import requests
 
 import titlematch
+from llm_gate import Interrupted
 
 logger = logging.getLogger(__name__)
 
@@ -337,14 +338,19 @@ class OllamaClient:
         # which made the fallback impossible to reason about in production.
         started = time.monotonic()
         ok = False
+        # On the assistant's own card the question must be able to stop halfway.
+        shared = getattr(self.gate, "shared", False)
+
+        def ask():
+            url = f"{self.base_url}/api/generate"
+            if shared:
+                return self.gate.post(url, payload, http_timeout)
+            return self.session.post(url, json=payload, timeout=http_timeout)
+
         if self.gate is not None:
             self.gate.begin()
         try:
-            r = self.session.post(
-                f"{self.base_url}/api/generate",
-                json=payload,
-                timeout=http_timeout,
-            )
+            r = ask()
             if (r.status_code == 400 and "think" in payload
                     and "think" in (r.text or "").lower()):
                 # This model/server does not take the think flag at all.
@@ -352,8 +358,7 @@ class OllamaClient:
                 payload.pop("think", None)
                 logger.info("LLM: %s does not accept 'think'; asking without it",
                             self.model)
-                r = self.session.post(f"{self.base_url}/api/generate",
-                                      json=payload, timeout=http_timeout)
+                r = ask()
             r.raise_for_status()
             data = r.json()
             out = (data.get("response") or "").strip()
@@ -376,6 +381,13 @@ class OllamaClient:
                         if data.get("thinking") else "")
                 return UNAVAILABLE
             return out
+        except Interrupted:
+            self.gate.note_deferred()
+            logger.info("LLM %s: %s -> dropped after %.1fs, the assistant needs the "
+                        "card -- deferred", label,
+                        _clip(subject) if subject else "(no subject)",
+                        time.monotonic() - started)
+            return UNAVAILABLE
         except requests.exceptions.ConnectTimeout:
             logger.info("LLM %s: Ollama at %s is not answering -- deferred",
                         label, self.base_url)
@@ -458,6 +470,8 @@ class OllamaClient:
         if verdict is not None and not verdict.open:
             logger.info("LLM warmup skipped: %s", verdict.reason)
             return False
+        if getattr(self.gate, "shared", False):
+            return True             # open means loaded, and it is not ours to load
         payload = {
             "model": self.model,
             "prompt": "ready",
@@ -496,6 +510,11 @@ class OllamaClient:
     # ---------- CUE repair ----------------------------------------------
 
     def repair_cue(self, text: str) -> str:
+        if getattr(self.gate, "shared", False):
+            # The assistant's small model repaired 0 of 2 broken .cue files and
+            # held its card 25 to 30 s for each: a plain "no repair", not a
+            # deferral that would come back for ever.
+            return ""
         prompt = (
             "The following .cue file failed to parse. Fix it and return only "
             "the corrected .cue text:\n\n"

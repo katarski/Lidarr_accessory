@@ -2,6 +2,13 @@
 
 Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest first, unchanged. Commit ids are DANIEL's or the scratch clone's as each entry says.
 
+## 2026-12-31 16:56 A guest on the assistant's card (built, 1,195 tests pass, NOT deployed)
+- Order 403: if the pipeline moves to the model on Park's A310, the assistant must not wait for it. New `llm_gate.SharedCardGate`, chosen by `ollama.shared_card` / `LLM_SHARED_CARD=true` (default false: nothing changes).
+- It asks only when the assistant's model is loaded with exactly our `num_ctx`, nothing else is loaded, the microphone is idle and the assistant's last turn is 60 s old. It never loads, reloads or unloads. `repair_cue` is not asked there (0 of 2 usable, 25 to 30 s each).
+- A question under way is dropped when somebody starts to speak (looked at every 0.5 s; the socket is closed, Ollama stops) and asked again on the next pass.
+- Tried on the real card 16:54 with the assistant's loaded model (window 4096, the speaking simulated): a short question of the assistant waited 0.40 s instead of 15.8 s while the pipeline's answer was being written, 1.41 s instead of 12.6 s while it was reading a long text. Alone: 0.3 s.
+- Not tried: with Home Assistant's real microphone state. To switch it on: `OLLAMA_ENABLED=true`, `LLM_BASE_URL=http://192.168.1.200:11435`, `LLM_MODEL=park-gemma4-e4b`, `LLM_NUM_CTX` = the window Home Assistant asks with (4096 today, 16384 planned), `LLM_SHARED_CARD=true`, `HA_URL`, `HA_TOKEN`.
+
 ## 2026-12-31 16:36 A check that two titles do not name two records (built, tests pass, NOT deployed)
 - Dan about 16:21: "Goal for HA to be independent, except for translating and cue_pipeline for not although the pipeline could go to the a310 model. Do you think the pipeline can work with it?"; "Must have same context window" (order 403, lab repo, `HANDOFF-picam.md`).
 - The 423 stored album questions asked again of the 7.5B model on Park's A310 (`park-gemma4-e4b`, `http://192.168.1.200:11435`) through this code: 64 reach the model, 53 end like DANIEL's 27B, 10 end in a wrong "you own this".
