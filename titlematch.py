@@ -302,6 +302,106 @@ def same_record_evidence(download: str, owned: str) -> str:
     return "shared words %s" % ", ".join(sorted(shared)) if shared else "word run"
 
 
+# Words that say what KIND of record a title is, or what albums are called
+# everywhere. Shared alone they are no evidence that two titles are one record:
+# "Live in Britain" is not "Live in London".
+GENERAL_WORDS = frozenset({
+    "live", "best", "greatest", "hits", "very", "essential", "ultimate",
+    "complete", "collection", "anthology", "love", "songs", "music", "album",
+    "albums", "original", "soundtrack", "score", "motion", "picture", "movie",
+    "film", "series", "season", "volume", "part", "platinum", "gold", "from",
+    "with", "concert", "tour", "night", "nights", "singles", "demos",
+})
+_SMALL_WORDS = frozenset("the a an and of in at on to for by my me you i is it "
+                         "ep cd lp ost".split())
+_NUMBER_WORDS = {w: n for n, w in enumerate(
+    "one two three four five six seven eight nine ten".split(), 1)}
+_ROMAN = {r: n for n, r in enumerate(
+    "i ii iii iv v vi vii viii ix x xi xii xiii xiv xv".split(), 1)}
+# "Season 6", "Vol. II", "Part Two": the word before makes it a part number
+# wherever it stands. A disc number names a piece of the SAME record.
+_PART_WORDS = frozenset({"season", "seasons", "series", "vol", "volume", "part",
+                         "pt", "book", "chapter", "episode", "no", "act"})
+_DISC_WORDS = frozenset({"disc", "disk", "cd", "dvd", "lp", "side", "sacd"})
+# What a folder name adds about the rip: "24bit 96", "16 44", "MP3 320".
+_FORMAT_RE = re.compile(r"^(?:16|24|32|44|48|88|96|176|192|256|320|mp3|dsd|web|"
+                        r"cd\d*|disc\d+|\d*bit|\d*k?hz|\d*kbps)$")
+_TITLE_BREAK_RE = re.compile(r"\s+[-–—/|]\s+|[:;\[\](){}]|_\s|\s_")
+
+
+def _number(w: str) -> int:
+    if w.isdigit():
+        return int(w) if len(w) <= 2 else 0
+    return _ROMAN.get(w) or _NUMBER_WORDS.get(w) or 0
+
+
+def part_numbers(title: str) -> Set[int]:
+    """The numbers that say WHICH of several records a title is: behind "season",
+    "vol", "part" ..., or closing a field of it ("Seal II", "The Ring 2: Score").
+    Not years, disc numbers, or a number inside a name ("2 AM Paradise Cafe")."""
+    out: Set[int] = set()
+    for field in _TITLE_BREAK_RE.split(title or ""):
+        ws = words(field)
+        while len(ws) >= 2 and ws[-2] in _DISC_WORDS and ws[-1].isdigit():
+            ws = ws[:-2]
+        while ws and (ws[-1] in NOISE_WORDS or _FORMAT_RE.match(ws[-1])
+                      or ws[-1] in ("ost", "ep", "score", "soundtrack", "demos")
+                      or (ws[-1].isdigit() and len(ws[-1]) == 4)):
+            ws = ws[:-1]
+        for i, w in enumerate(ws):
+            n = _number(w)
+            if n and i and (ws[i - 1] in _PART_WORDS
+                            or (i == len(ws) - 1 and ws[i - 1] not in _DISC_WORDS
+                                and not ws[i - 1].isdigit())):
+                out.add(n)
+    return out
+
+
+def contradiction(download: str, owned: str) -> str:
+    """
+    Why `owned` can NOT be the record `download` names although the two share
+    words, or "". Written for small models, which answer "Season 4" for a
+    folder of season 6 and "Live in London" for any live record:
+      * another part number, or one that only one of them has (a first part is
+        often not numbered, so 1 against none is no contradiction);
+      * nothing in common but words that say what kind of record it is;
+      * one shared word, and each title has a word of its own beside it.
+    Fields of the folder name that share nothing with the owned title (the
+    artist: "Maroon 5 - Songs About Jane") have no say about its number.
+    """
+    og = significant(owned)
+    fields = [f for f in _TITLE_BREAK_RE.split(download or "") if words(f)]
+    about = [f for f in fields if significant(f) & og
+             or set(words(f)) & _PART_WORDS] or fields
+    dn = set().union(*(part_numbers(f) for f in about)) if about else set()
+    on = part_numbers(owned)
+    d_all = {_number(w) for f in about for w in words(f)}
+    o_all = {_number(w) for w in words(owned)}
+    if (dn - o_all - ({1} if not on else set())
+            or on - d_all - ({1} if not dn else set())):
+        return "part number %s against %s" % (sorted(dn) or "none",
+                                              sorted(on) or "none")
+    told = " ".join(about)
+
+    def core(s):
+        return [w for w in words(s) if w not in NOISE_WORDS and not w.isdigit()
+                and not _FORMAT_RE.match(w)
+                and w not in _SMALL_WORDS]
+    ds = significant(told)
+    shared = ds & og
+    tc, wc = core(download), core(owned)
+    if (shared and not (set(tc) & set(wc)) - GENERAL_WORDS
+            and set(core(told)) != set(wc)
+            and not (len(wc) >= 2 and contains_run(tc, wc))):
+        return "only general words in common (%s)" % ", ".join(sorted(shared))
+    dc, oc = tokens(told), tokens(owned)
+    if (len(shared - GENERAL_WORDS) == 1 and ds - og - GENERAL_WORDS
+            and og - ds - GENERAL_WORDS
+            and not any(contains_run(oc, dc[i:i + 2]) for i in range(len(dc) - 1))):
+        return "one word in common (%s), each has others" % ", ".join(shared - GENERAL_WORDS)
+    return ""
+
+
 # Where a folder name separates its fields: " - ", brackets, a joiner.
 _FIELD_SEP_RE = re.compile(r"\s+[-–—]\s+|[\[\](){}]|\s+[/_+|]\s+")
 

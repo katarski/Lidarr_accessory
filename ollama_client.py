@@ -581,13 +581,15 @@ class OllamaClient:
         if cache_key in self._match_cache:
             return self._match_cache[cache_key]
         # Decided without the model when it cannot change the answer. Any pick
-        # is refused below unless the two titles share evidence and the
-        # download has no release-type word the owned title lacks; when no
-        # owned title passes both, every possible answer ends in None. So
+        # is refused below unless the two titles share evidence, do not
+        # contradict each other and the download has no release-type word the
+        # owned title lacks; when no owned title passes, every possible answer
+        # ends in None. So
         # None IS the answer -- with the model, without it, or while the GPU
         # is busy (an answer then, not a deferral). 9 in 10 of the 324 asks
         # of 28 Sep-1 Oct came back NONE.
         if not any(titlematch.same_record_evidence(download_name, t)
+                   and not titlematch.contradiction(download_name, t)
                    and not _release_type_mismatch(download_name, t)
                    for t in owned_titles):
             logger.info("pick_owned_album: %r vs %d owned -> none, without the "
@@ -660,6 +662,16 @@ class OllamaClient:
                 "AI album match rejected (titles share no evidence): %r -> %r",
                 download_name, matched,
             )
+            self._match_cache[cache_key] = None
+            return None
+        # SAFETY GUARD 1b: they share words, and still name two records: another
+        # season or volume, or nothing in common but "live" or "greatest hits".
+        # Measured 2026-12-31 on 64 stored questions: the 7.5B model on Park's
+        # A310 took 10 such pairs for one album, the 27B one.
+        against = titlematch.contradiction(download_name, matched)
+        if against:
+            logger.info("AI album match rejected (%s): %r -> %r", against,
+                        download_name, matched)
             self._match_cache[cache_key] = None
             return None
         # SAFETY GUARD 2: a release-type word in the download that the owned

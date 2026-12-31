@@ -2,6 +2,15 @@
 
 Moved here 2026-11-21 from Claude's lab repo (`windows/progress.md`), newest first, unchanged. Commit ids are DANIEL's or the scratch clone's as each entry says.
 
+## 2026-12-31 16:36 A check that two titles do not name two records (built, tests pass, NOT deployed)
+- Dan about 16:21: "Goal for HA to be independent, except for translating and cue_pipeline for not although the pipeline could go to the a310 model. Do you think the pipeline can work with it?"; "Must have same context window" (order 403, lab repo, `HANDOFF-picam.md`).
+- The 423 stored album questions asked again of the 7.5B model on Park's A310 (`park-gemma4-e4b`, `http://192.168.1.200:11435`) through this code: 64 reach the model, 53 end like DANIEL's 27B, 10 end in a wrong "you own this".
+- `titlematch.contradiction` refuses such a pick: another part number ("Season 6" against "Season 4", "Seal II" against "Seal"), nothing in common but general words ("Live in Britain" against "Live in London"), one shared word with others on both sides. `pick_owned_album` uses it before asking and on the answer.
+- With it: 62 of 64 like the 27B, no wrong "you own this" left. The two others: "Live in Britain" (the 27B was wrong) and "Barry Manilow I" (refused, costs at most a double download). The 27B's 29 yes answers: 28 stand, the 29th is that wrong one. 878 of his album titles, each in nine folder spellings: 1 of 7,902 refused ("Some Artist love").
+- The rules were written with these 64 questions in view; new titles can show gaps.
+- `repair_cue` on that model: two cues the parser refuses, 0 of 2 usable (one kept missing track numbers, one lost the album's title), 25 to 30 s each. The live log (container up since this morning) holds no repair at all.
+- The live pipeline asks no model today: `OLLAMA_ENABLED=false` in its container, last stored answer 2026-12-22 05:34. Unchanged. Move = `LLM_BASE_URL`, `LLM_MODEL`, `LLM_NUM_CTX` in the template (one window with Home Assistant's agent), and `llm_gate.py`, which reads DANIEL's GPU, must learn Park's card first.
+
 ## 2026-12-24 05:10 (LIVE 06:05) scout311b: a lossless download is no longer thrown away over lossy songs
 - **Found by the check of the first night** (settings of order 311 on since 12-23 13:38; count 12:11 -> 12-24 04:58: NOW LOSSY 0, lossless 78,263 -> 78,292, no album fell). Three faults, one repair each, all in `orchestrator.py`:
 - **A, a wanted download lost:** the lossless search fetched The Grand Circle (album 6654, ten MP3s) as APE + .cue; 5 s after it was loaded the splitter deleted it ("Already in Lidarr library (10/10 tracks present)"). The question before the split was only
